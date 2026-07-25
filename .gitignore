@@ -19,3 +19,6 @@ Thumbs.db
 .vscode/settings.json
 *.swp
 *.swo
+
+# Agent rules
+.sensei_rules.md
