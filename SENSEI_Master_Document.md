@@ -1,7 +1,5 @@
 # SENSEI — Personal AI Assistant
 
-> *"Build me, and I will teach you."*
-
 A voice-activated personal AI assistant inspired by J.A.R.V.I.S./F.R.I.D.A.Y. from Iron Man. Built from scratch as a real engineering project.
 
 ---
@@ -25,12 +23,12 @@ SENSEI is not a chatbot with a microphone. It is a personal AI that operates lik
 | Layer | Tool | Purpose |
 |---|---|---|
 | Audio transport | **LiveKit Cloud** | WebRTC-native, sub-100ms latency, free tier |
-| Voice Activity Detection | **Silero VAD** (local) | Detects speech vs silence, enables interruption handling |
-| Speech-to-Text | **Sarvam AI** (primary) | India-friendly, free tier, good Hindi/English |
-| LLM Brain | **Groq (Llama 3.1)** | Fast inference, free tier, function calling support |
-| TTS — short phrases | **pyttsx3** (local, SAPI5) | Windows built-in TTS engine, instant and free |
-| TTS — long responses | **ElevenLabs** | Custom voice, warmth, free tier |
-| MCP Server | **FastMCP (Python)** | Backend tool server, exposes tools to voice agent over SSE |
+| Voice Activity Detection | **Silero VAD** via ONNX Runtime (local) | 2–3× faster CPU inference than PyTorch JIT, enables interruption handling |
+| Speech-to-Text | **Groq Whisper** (whisper-large-v3) | Free tier via Groq, fast inference |
+| LLM Brain | **Groq (Llama 3.3 70B)** | Fast inference, free tier, excellent function calling, 30 RPM |
+| TTS | **ElevenLabs** | Warm, custom voice for all responses |
+| TTS fallback | **pyttsx3 (SAPI5)** | Windows built-in TTS engine for short local phrases (e.g., timers) |
+| MCP Server | **FastMCP (Python)** | Backend tool server, exposes 38 tools to voice agent over SSE |
 | Memory — storage | **SQLite** | Local, simple, logs every conversation + extracted facts |
 | Memory — retrieval | **ChromaDB** | Vector DB, semantic search over past conversations |
 | Backend | **FastAPI** | Serves dashboard + WebSocket for real-time updates |
@@ -48,12 +46,13 @@ YOU SPEAK
 Microphone → LiveKit Cloud (audio stream)
     │
     ▼
-Silero VAD (local)
+OnnxSileroVAD (local, ONNX Runtime)
   → detects speech start/end
   → detects interruption (speaking during response)
+  → 2–3× faster than PyTorch JIT on CPU
     │
     ▼
-STT: Sarvam AI → text
+STT: Groq Whisper (whisper-large-v3) → text
     │
     ▼
 SENSEI ENGINE (Python, locally)
@@ -70,9 +69,9 @@ SENSEI ENGINE (Python, locally)
   └─────────────────────────────────────────┘
     │
     ▼
-Groq LLM (Llama 3.1)
+Groq LLM (Llama 3.3 70B)
   → decides what to say
-  → decides which tools to call
+  → decides which tools to call via MCPToolset
   → streaming response
     │
     ▼
@@ -84,14 +83,20 @@ RESPONSE PROCESSOR
   └──────────────────────────────────────┘
     │                    │
     ▼                    ▼
-TTS MANAGER          TOOL EXECUTION (FastMCP)
-  - short text  →    - get_time
-    pyttsx3           - (more coming in Phase 2)
-  - long text   →
-    ElevenLabs
-    │
+ELEVENLABS TTS        TOOL EXECUTION (FastMCP via MCPToolset)
+  (all responses)       38 tools across 8 tiers:
+    │                    - 🌐 Location & Time
+    │                    - 🌍 Browser & Web
+    │                    - 🌤 Weather & Finance
+    ▼                    - 💻 System & Desktop
+Audio → LiveKit →       - 🛠 Utilities & Knowledge
+YOUR SPEAKERS           - ⚡ Power User & Apps
+    │                    - 🎮 Media & Window Control
+    │                    - 🧰 Productivity (notes, timers, passwords)
     ▼
-Audio → WebSocket → Browser/Web Audio API → YOUR SPEAKERS
+[If browser tabs were opened]
+  → 1.5s delay before mic reactivates
+  → (prevents browser audio → mic feedback loop)
 
 PARALLEL — PROACTIVE AGENT (background thread)
   - Time-based alerts, system monitoring, contextual nudges
@@ -107,7 +112,7 @@ PARALLEL — DASHBOARD (browser)
   - Memory panel and tool timeline
 ```
 
-**Communication:** MCP Server ↔ Voice Agent over SSE. Dashboard ↔ Backend over WebSocket.
+**Communication:** MCP Server ↔ Voice Agent over SSE (in-process). Dashboard ↔ Backend over WebSocket.
 
 ---
 
@@ -129,15 +134,59 @@ PARALLEL — DASHBOARD (browser)
 
 **Status:** Working — 30-second spoken conversation verified.
 
-### Phase 2 — SENSEI Does Things (Tools) ⬅️ *Current*
-Add one tool at a time, test before adding the next:
-- [ ] `get_world_news` — headlines from RSS/news API
-- [ ] `open_browser_tabs` — opens relevant URLs via `webbrowser.open()`
-- [ ] `get_system_info` — CPU, battery, disk
-- [ ] `web_search` — Tavily or Brave Search API
-- [ ] `get_weather`, `get_stock_price` — daily-use tools
+### Phase 2 — SENSEI Does Things (Tools) ✅
 
-**Done when:** "what's happening in the world" → SENSEI tells you AND opens news tabs.
+**38 tools across 8 tiers**, all implemented in `mcp_server.py` and exposed via MCPToolset:
+
+#### 🌐 Location & Time
+- `detect_my_location` — geolocate via IP
+- `get_local_time` — local time with timezone detection
+- `get_time` — UTC ISO-8601 timestamp
+
+#### 🌍 Browser & Web
+- `open_browser_tabs` — opens URLs, with 1.5s delay to prevent audio feedback
+- `search_web` — Google search in browser
+- `search_youtube` — YouTube search in browser
+- `search_maps` — Google Maps directions
+- `search_wikipedia` — fetch Wikipedia summaries
+
+#### 🌤 Weather & Finance
+- `get_weather` — current conditions + tomorrow's forecast, auto-detect location
+- `get_stock_price` — stock price + daily change (Yahoo Finance)
+- `convert_currency` — live exchange rate conversion
+
+#### 💻 System & Desktop
+- `get_system_info` — OS, CPU, uptime, hostname
+- `lock_workstation` — Win+L lock
+- `take_screenshot` — save screenshot to Desktop
+- `get_battery_status` — battery level + charging state
+- `set_volume` / `mute_audio` / `unmute_audio` — system volume control
+- `get_clipboard` / `set_clipboard` — clipboard read/write
+
+#### 🛠 Utilities & Knowledge
+- `generate_qr` — QR code in browser
+- `translate_text` — translate text (Google Translate)
+- `get_reddit_trending` — top posts from any subreddit
+- `lookup_country` — country info (capital, population, currency)
+- `calculate` — safe math expression evaluation
+- `define_word` — dictionary definition with examples
+- `get_news_headlines` — BBC News RSS headlines
+- `tell_joke` — random joke
+- `get_random_quote` — inspirational quote
+- `generate_password` — cryptographically secure random password
+
+#### ⚡ Power User
+- `set_timer` — countdown with voice alert via pyttsx3
+- `take_note` / `read_notes` — persistent notes saved to Documents
+- `open_application` — launch apps (notepad, chrome, vscode, etc.)
+- `get_network_info` — local + public IP, hostname
+
+#### 🎮 Media & Window Control
+- `control_media` — play/pause/next/prev media keys
+- `show_desktop` — Win+D
+- `snap_window` — Win+Left/Right
+
+**Done:** "what's happening in the world" → SENSEI fetches news AND opens tabs, checks weather, stock prices, and more.
 
 ### Phase 3 — Memory & Context Awareness
 - Log every conversation to SQLite
@@ -146,12 +195,12 @@ Add one tool at a time, test before adding the next:
 - Inject relevant memories into LLM prompts
 - Emotional context tracking
 
-### Phase 4 — Agentic Reasoning
-- Interruption handling via VAD
-- Multi-step tool chaining
-- Internal scratchpad for silent reasoning
-- Proactive background agent loop
-- Rate-limit fallback logic
+### Phase 4 — Agentic Reasoning ⬅️ *Current*
+- [x] Interruption handling via VAD (enabled: `allow_interruptions=True`)
+- [x] Multi-step tool chaining — system prompt with tool chaining instructions + permission rules
+- [x] Proactive background agent loop — `ProactiveAgent` monitors battery/time, speaks up unprompted
+- [ ] Internal scratchpad for silent reasoning
+- [ ] Rate-limit fallback logic
 
 ### Phase 5 — Breadth (Global Analysis Layer)
 - Markets/trading data, GitHub activity, calendar awareness

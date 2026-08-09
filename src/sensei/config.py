@@ -28,6 +28,18 @@ def _optional(key: str, default: str = "") -> str:
     return os.environ.get(key, default)
 
 
+def _gemini_api_key() -> str:
+    """Gemini key — accepts GOOGLE_API_KEY or GEMINI_API_KEY."""
+    for key in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+        value = os.environ.get(key)
+        if value:
+            return value
+    raise RuntimeError(
+        f"Missing required environment variable: GEMINI_API_KEY "
+        f"(or GOOGLE_API_KEY). Make sure it's set in {_PROJECT_ROOT / '.env'}"
+    )
+
+
 @dataclass(frozen=True)
 class Config:
     """Immutable configuration container for SENSEI."""
@@ -37,19 +49,26 @@ class Config:
     livekit_api_key: str = field(default_factory=lambda: _required("LIVEKIT_API_KEY"))
     livekit_api_secret: str = field(default_factory=lambda: _required("LIVEKIT_API_SECRET"))
 
-    # --- Gemini (fallback) ---
-    gemini_api_key: str = field(default_factory=lambda: _optional("GEMINI_API_KEY", ""))
-    gemini_model: str = field(default="gemini-2.0-flash")
+    # --- Gemini (Antigravity models — primary LLM) ---
+    gemini_api_key: str = field(default_factory=_gemini_api_key)
+    gemini_model: str = field(default="gemini-3.6-flash")
 
-    # --- Groq ---
-    groq_api_key: str = field(default_factory=lambda: _required("GROQ_API_KEY"))
+    # --- Groq (optional fallback / STT) ---
+    groq_api_key: str = field(default_factory=lambda: _optional("GROQ_API_KEY", ""))
     groq_model: str = field(default="llama-3.1-8b-instant")
 
-    # --- Sarvam AI ---
-    sarvam_api_key: str = field(default_factory=lambda: _required("SARVAM_API_KEY"))
+    # --- Sarvam AI (unused — kept for legacy compatibility) ---
+    sarvam_api_key: str = field(default_factory=lambda: _optional("SARVAM_API_KEY", ""))
 
     # --- ElevenLabs ---
     elevenlabs_api_key: str = field(default_factory=lambda: _required("ELEVENLABS_API_KEY"))
+
+    # --- Proactive agent ---
+    # Comma-separated stock tickers to monitor (e.g. "AAPL,GOOGL,TSLA,MSFT")
+    stock_watchlist: str = field(default_factory=lambda: _optional("SENSEI_STOCK_WATCHLIST", "AAPL,GOOGL,TSLA,MSFT"))
+    # Enable weather alerts ("true" / "false") — default OFF because geo-IP services
+    # are frequently blocked on corporate/Windows networks
+    weather_alerts_enabled: bool = field(default_factory=lambda: _optional("SENSEI_WEATHER_ALERTS", "false").lower() == "true")
 
     # --- Optional / future ---
     google_tts_credentials: str = field(default_factory=lambda: _optional("GOOGLE_TTS_CREDENTIALS"))

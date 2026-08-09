@@ -2,8 +2,6 @@
 
 **A voice-activated personal AI assistant** — inspired by J.A.R.V.I.S. and FRIDAY from Iron Man.
 
-> *"Build me, and I will teach you."*
-
 SENSEI is a real-time voice assistant that runs on your local machine. Speak naturally, and it listens, thinks, and responds in a warm, human-like voice. It can answer questions, run tools, open browser tabs, and eventually remember everything you've told it.
 
 ---
@@ -55,13 +53,15 @@ cp .env.example .env
 
 ```bash
 # Start the voice agent (console mode for testing)
+# The MCP tool server auto-starts in-process — one command is all you need
 uv run sensei-agent console
-
-# Or start the MCP server separately
-uv run sensei-server
 ```
 
 Once running, speak to SENSEI and it will respond. Say *"Good to have you back, boss."*
+
+> **Power users:** you can run the tool server as a separate process instead —
+> start `uv run sensei-server` in another terminal first, then start the agent.
+> The agent detects the running server and connects to it.
 
 ---
 
