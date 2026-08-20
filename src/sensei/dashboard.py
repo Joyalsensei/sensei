@@ -196,6 +196,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 
     hud_state.subscribe(_push)
     try:
+        logger.info("HUD WebSocket client connected")
         # Initial snapshot so the page doesn't need a separate fetch.
         await websocket.send_json({"type": "snapshot", "data": api_state()})
 
