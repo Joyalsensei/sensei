@@ -7,9 +7,11 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
-# Load .env from project root (2 levels up from this file)
+# Load .env from project root (2 levels up from this file).
+# override=True: .env always wins over any pre-existing environment variables,
+# so a stale shell/Windows env var can never silently shadow the config file.
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-load_dotenv(_PROJECT_ROOT / ".env")
+load_dotenv(_PROJECT_ROOT / ".env", override=True)
 
 
 def _required(key: str) -> str:
@@ -26,6 +28,24 @@ def _required(key: str) -> str:
 def _optional(key: str, default: str = "") -> str:
     """Get an optional env var with a fallback."""
     return os.environ.get(key, default)
+
+
+def _thinking_level() -> str | None:
+    """Internal scratchpad — Gemini silent reasoning level.
+
+    ``SENSEI_THINKING_LEVEL`` accepts ``minimal`` (fastest), ``low``, or
+    ``high``; empty / ``off`` disables the scratchpad. Defaults to
+    ``minimal`` so SENSEI reasons silently before answering (Phase 4) without
+    a noticeable latency hit. Gemini 3 models only — non-Gemini-3 fallbacks
+    (e.g. ``gemini-flash-latest``) keep their default behaviour, since the
+    LiveKit plugin rejects ``thinking_level`` for them.
+    """
+    raw = os.environ.get("SENSEI_THINKING_LEVEL", "minimal").strip().lower()
+    if raw in ("", "off", "none", "false", "0"):
+        return None
+    if raw not in ("minimal", "low", "high"):
+        return "minimal"
+    return raw
 
 
 def _gemini_api_key() -> str:
@@ -51,17 +71,72 @@ class Config:
 
     # --- Gemini (Antigravity models — primary LLM) ---
     gemini_api_key: str = field(default_factory=_gemini_api_key)
-    gemini_model: str = field(default="gemini-3.6-flash")
+    # Primary model — overridable via GEMINI_MODEL in .env. Free-tier quota
+    # is ~5 requests/minute per model, so the guard rotates across the chain
+    # and cycles models back in once each one's per-minute window resets.
+    gemini_model: str = field(default_factory=lambda: _optional("GEMINI_MODEL", "gemini-3.6-flash"))
+    # Comma-separated fallback models — SENSEI rotates to these automatically
+    # when the current model's quota is exhausted. NOTE: entries below were
+    # verified to exist (gemini-2.5-flash was dropped — it now returns 404);
+    # any that are themselves rate-limited (429) get parked automatically by
+    # the guard until their per-minute window resets.
+    gemini_fallback_models: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            m.strip()
+            for m in _optional(
+                "GEMINI_FALLBACK_MODELS",
+                "gemini-3.5-flash,gemini-3-flash-preview,gemini-3.1-flash-lite,"
+                "gemini-3.5-flash-lite,gemini-flash-latest",
+            ).split(",")
+            if m.strip()
+        )
+    )
+    # Internal scratchpad — silent reasoning before SENSEI answers (Phase 4).
+    # The LiveKit google plugin streams Gemini's thinking parts and drops them
+    # before they reach the spoken stream, so reasoning is invisible by design.
+    sensei_thinking_level: str | None = field(default_factory=_thinking_level)
 
-    # --- Groq (optional fallback / STT) ---
+    # --- Groq (optional LLM fallback + STT) ---
     groq_api_key: str = field(default_factory=lambda: _optional("GROQ_API_KEY", ""))
     groq_model: str = field(default="llama-3.1-8b-instant")
+    # Groq LLM models used as a cross-provider fallback when Gemini is
+    # exhausted.  Each model has its own RPM/TPM bucket on Groq's free
+    # tier, so more models = more headroom.  Set groq_llm_model to empty
+    # to disable the Groq fallback entirely.
+    groq_llm_model: str = field(
+        default_factory=lambda: _optional("GROQ_LLM_MODEL", "llama-3.1-8b-instant")
+    )
+    # Comma-separated additional Groq models tried after groq_llm_model.
+    # Rotated on 429 just like the Gemini chain.
+    groq_llm_fallback_models: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            m.strip()
+            for m in _optional(
+                "GROQ_LLM_FALLBACK_MODELS",
+                "qwen/qwen3.6-27b,openai/gpt-oss-120b",
+            ).split(",")
+            if m.strip()
+        )
+    )
+    # Comma-separated Whisper models for speech-to-text. Groq's free tier caps
+    # ~20 requests/minute *per model*; FallbackSTT rotates across these (each
+    # has its own quota bucket) and parks a 429'd model until its window
+    # resets, so SENSEI never goes deaf mid-conversation.
+    groq_stt_models: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            m.strip()
+            for m in _optional(
+                "GROQ_STT_MODELS", "whisper-large-v3,whisper-large-v3-turbo"
+            ).split(",")
+            if m.strip()
+        )
+    )
 
     # --- Sarvam AI (unused — kept for legacy compatibility) ---
     sarvam_api_key: str = field(default_factory=lambda: _optional("SARVAM_API_KEY", ""))
 
-    # --- ElevenLabs ---
-    elevenlabs_api_key: str = field(default_factory=lambda: _required("ELEVENLABS_API_KEY"))
+    # --- ElevenLabs (optional — the voice ladder skips it when empty) ---
+    elevenlabs_api_key: str = field(default_factory=lambda: _optional("ELEVENLABS_API_KEY", ""))
 
     # --- Proactive agent ---
     # Comma-separated stock tickers to monitor (e.g. "AAPL,GOOGL,TSLA,MSFT")
@@ -69,6 +144,37 @@ class Config:
     # Enable weather alerts ("true" / "false") — default OFF because geo-IP services
     # are frequently blocked on corporate/Windows networks
     weather_alerts_enabled: bool = field(default_factory=lambda: _optional("SENSEI_WEATHER_ALERTS", "false").lower() == "true")
+
+    # --- FRIDAY Steps 1+2: background standby + wake word ---
+    # Custom-trained "SENSEI" openWakeWord model (.onnx). Defaults to
+    # models/sensei.onnx next to the project; empty/unset means wake-by-name
+    # is disabled until the model is trained (openWakeWord Colab) or another
+    # path is provided — Caps Lock still works.
+    sensei_wake_model: str = field(
+        default_factory=lambda: _optional(
+            "SENSEI_WAKE_MODEL", str(_PROJECT_ROOT / "models" / "sensei.onnx")
+        )
+    )
+    # openWakeWord detection threshold (0..1). Lower = more sensitive but more
+    # false wakes; the default is a good middle ground for a name model.
+    sensei_wake_threshold: float = field(
+        default_factory=lambda: float(_optional("SENSEI_WAKE_THRESHOLD", "0.5"))
+    )
+    # Optional mic device for the wake listener (name fragment or index, as
+    # accepted by sounddevice). Empty = system default input device.
+    sensei_wake_device: str = field(default_factory=lambda: _optional("SENSEI_WAKE_DEVICE", ""))
+    # Idle minutes before the *agent* ends a session on its own (silence →
+    # back to ambient). The standby spawns the agent with this value; the
+    # agent's watchdog reads the env var directly, so manual
+    # `sensei-agent console` stays at 0 (runs until Ctrl+C) regardless.
+    # 0 disables the auto-end entirely.
+    sensei_session_idle_minutes: float = field(
+        default_factory=lambda: float(_optional("SENSEI_SESSION_IDLE_MINUTES", "5") or 0)
+    )
+    # Caps Lock hold duration (seconds) that enters/exits Quiet mode.
+    sensei_quiet_hold_seconds: float = field(
+        default_factory=lambda: float(_optional("SENSEI_QUIET_HOLD_SECONDS", "2.0") or 2.0)
+    )
 
     # --- Optional / future ---
     google_tts_credentials: str = field(default_factory=lambda: _optional("GOOGLE_TTS_CREDENTIALS"))

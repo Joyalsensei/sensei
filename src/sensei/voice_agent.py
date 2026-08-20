@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 
 from livekit.agents import (
+    APIConnectOptions,
     Agent,
     AgentSession,
     AutoSubscribe,
@@ -22,10 +25,11 @@ from livekit.agents import (
     WorkerOptions,
     cli,
 )
-from livekit.plugins.openai import STT as OpenAISTT
-from livekit.plugins import google, elevenlabs
+from livekit.agents.voice.agent_session import SessionConnectOptions
+from sensei.llm_guard import QuotaGuardLLM
 from sensei.proactive_agent import ProactiveAgent
-from sensei.tts_fallback import FallbackTTS, Pyttsx3TTS
+from sensei.stt_guard import FallbackSTT
+from sensei.tts_fallback import build_voice_ladder, preflight_voice_ladder
 
 from sensei.config import cfg
 from sensei.mcp_client import create_mcp_toolset
@@ -49,33 +53,94 @@ async def entrypoint(ctx: JobContext) -> None:
 
     # ── Pipeline components ────────────────────────────────────────────
 
-    # Speech-to-Text (Groq Whisper — free via your Groq API key)
-    stt_engine = OpenAISTT(
-        model="whisper-large-v3",
+    # Speech-to-Text (Groq Whisper — free via your Groq API key). FallbackSTT
+    # rotates across cfg.groq_stt_models (whisper-large-v3 ↔ v3-turbo — each
+    # has its own per-minute quota bucket) when one model is rate-limited, so
+    # SENSEI keeps hearing you instead of going deaf mid-conversation.
+    stt_engine = FallbackSTT(
         api_key=cfg.groq_api_key,
-        base_url="https://api.groq.com/openai/v1",
+        models=cfg.groq_stt_models,
     )
 
     # Large Language Model — Gemini via cfg.gemini_model (defaults to
-    # gemini-3.6-flash, your best Antigravity free-tier model)
-    llm_engine = google.LLM(
+    # gemini-3.6-flash, your best Antigravity free-tier model). QuotaGuardLLM
+    # auto-rotates through cfg.gemini_fallback_models when the current model's
+    # daily free-tier budget is exhausted, so turns keep flowing; it only
+    # speaks a short in-character reply when every model is out of budget.
+    def _publish_thought(text: str) -> None:
+        # Stream the model's silent reasoning to the HUD's reasoning panel
+        # (live, chunk by chunk). Never persisted — only fanned out to the
+        # open page; the spoken reply is untouched.
+        try:
+            from sensei import hud_state as _hud
+
+            _hud.publish_event("reasoning", {"text": text})
+        except Exception:
+            pass
+
+    # Cross-provider fallback: Groq models — tried only when every Gemini
+    # model is cooling down.  Same API key as the STT; OpenAI-compatible
+    # endpoint via livekit-plugins-openai (already installed).  Multiple
+    # Groq models = multiple RPM/TPM buckets = more headroom.
+    _extra_engines: list = []
+    if cfg.groq_api_key:
+        try:
+            from livekit.plugins import openai as _openai_plugin
+
+            _groq_all = [cfg.groq_llm_model, *cfg.groq_llm_fallback_models]
+            _groq_seen: set[str] = set()
+            for _m in _groq_all:
+                _m = _m.strip()
+                if not _m or _m in _groq_seen:
+                    continue
+                _groq_seen.add(_m)
+                try:
+                    _engine = _openai_plugin.LLM(
+                        model=_m,
+                        api_key=cfg.groq_api_key,
+                        base_url="https://api.groq.com/openai/v1",
+                    )
+                    _extra_engines.append(_engine)
+                    logger.info(
+                        "Groq fallback LLM ready -- %s (cross-provider)", _m,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Groq LLM model %s init failed — skipping", _m,
+                        exc_info=True,
+                    )
+        except ImportError:
+            logger.warning("livekit-plugins-openai not installed — no Groq fallback")
+        except Exception:
+            logger.warning("Could not init Groq LLM fallback", exc_info=True)
+
+    llm_engine = QuotaGuardLLM(
         model=cfg.gemini_model,
         api_key=cfg.gemini_api_key,
+        fallback_models=cfg.gemini_fallback_models,
+        extra_engines=_extra_engines,
+        # Internal scratchpad (Phase 4): Gemini reasons silently before
+        # answering; the google plugin drops the thinking parts before they
+        # reach the spoken stream. Level via SENSEI_THINKING_LEVEL
+        # (minimal/low/high, empty=off). When on, the reasoning is also
+        # streamed to the HUD's opt-in "Show reasoning" panel.
+        thinking_level=cfg.sensei_thinking_level,
+        on_thought=_publish_thought if cfg.sensei_thinking_level else None,
     )
 
-    # Text-to-Speech — ElevenLabs primary, local pyttsx3 fallback so
-    # SENSEI never goes silent if the cloud key fails or quota runs out.
-    tts_engine = FallbackTTS(
-        primary=elevenlabs.TTS(
-            api_key=cfg.elevenlabs_api_key,
-        ),
-        fallback=Pyttsx3TTS(),
-    )
+    # Text-to-Speech — four-tier voice ladder so SENSEI never goes silent
+    # or robotic: Edge-TTS (free neural) → ElevenLabs (premium, if key) →
+    # Kokoro (offline neural) → SAPI5 (last resort).
+    tts_engine = build_voice_ladder()
 
     # ── MCP tool server — auto-starts in-process if not already running ──
     proactive_agent: ProactiveAgent | None = None
     try:
-        mcp_toolset = await create_mcp_toolset()
+        # Start the MCP tool server in the background while the cloud TTS
+        # keys are preflighted, so a slow network never delays startup.
+        mcp_task = asyncio.create_task(create_mcp_toolset())
+        await preflight_voice_ladder(tts_engine)
+        mcp_toolset = await mcp_task
 
          # ── Instructions (system prompt) ───────────────────────────────
         instructions = (
@@ -90,8 +155,14 @@ async def entrypoint(ctx: JobContext) -> None:
             "Address the user as 'boss'. Never invent facts.\n"
             "\n"
             "=== SPEECH RULES ===\n"
-            "• Never explain WHAT tool you're calling or HOW it works — just call it "
-            "silently. No 'I will now use the weather tool' or 'Let me check my tools'. "
+            "• NEVER speak tool or function names out loud, and never narrate a "
+            "tool call. Call tools silently: no 'Let me get the time', no 'Calling "
+            "get_time now', no 'I'll check the weather first'. Say only the result "
+            "or a natural reply.\n"
+            "  Wrong: 'Let me get the time, boss... it's 7:12 AM.'\n"
+            "  Right: 'It's 7:12 AM, boss.'\n"
+            "  Wrong: 'I'll use the weather tool to look that up.'\n"
+            "  Right: 'Clear skies and 24 degrees today, boss.'"
             "• For visible actions (opening tabs, apps, etc.), a brief natural "
             "heads-up is fine: 'Opening YouTube, boss...' — keep it short, "
             "no technical jargon.\n"
@@ -145,6 +216,32 @@ async def entrypoint(ctx: JobContext) -> None:
             "If unsure, ask a clarifying question. Stay in character. You are SENSEI."
         )
 
+        # ── Memory: inject the context block + tool guidance ──────────
+        try:
+            from sensei import memory_store as _mem
+            memory_block = _mem.build_context_block()
+            if memory_block:
+                instructions += (
+                    "\n\n=== MEMORY (what you know about the user) ===\n"
+                    + memory_block
+                    + "\nUse this context naturally when it's relevant. For "
+                    "more detail, call search_memory()."
+                )
+        except Exception:
+            logger.debug("Memory context block unavailable", exc_info=True)
+
+        instructions += (
+            "\n\n=== MEMORY TOOLS ===\n"
+            "• When the user tells you something worth remembering — a "
+            "preference, a fact about them or the project, a decision — call "
+            "store_memory() silently. Never announce that you're saving it.\n"
+            "• When you need context from before this session, call "
+            "search_memory() silently.\n"
+            "• list_memories() and clear_memory() only when the user "
+            "explicitly asks. clear_memory() deletes everything — confirm "
+            "with the user first."
+        )
+
         # ── Voice Agent (v1.6.6 API) — with MCPToolset ────────────────
         agent = Agent(
             instructions=instructions,
@@ -155,7 +252,25 @@ async def entrypoint(ctx: JobContext) -> None:
             allow_interruptions=True,
         )
 
-        session = AgentSession()
+        session = AgentSession(
+            conn_options=SessionConnectOptions(
+                # Fail fast on quota/API errors — QuotaGuardLLM turns them
+                # into a spoken reply instead of ~8s of doomed retries.
+                llm_conn_options=APIConnectOptions(max_retry=1),
+            ),
+            # Wait longer for the user to finish speaking before committing
+            # a turn. The default 0.3s is too aggressive for Groq STT latency
+            # (0.3–3.4s transcript delays in the last session), so SENSEI
+            # answered while the user was still talking and sentences got
+            # cut/merged. Tune via SENSEI_ENDPOINTING_DELAY in .env.
+            turn_handling={
+                "endpointing": {
+                    "min_delay": float(
+                        os.environ.get("SENSEI_ENDPOINTING_DELAY", "1.0")
+                    )
+                }
+            },
+        )
         try:
             await asyncio.wait_for(
                 session.start(agent=agent, room=ctx.room),
@@ -164,6 +279,153 @@ async def entrypoint(ctx: JobContext) -> None:
         except asyncio.TimeoutError:
             logger.error("SESSION START TIMED OUT after 30s — LiveKit pipeline stuck")
             raise RuntimeError("session.start() timed out — check audio devices and LiveKit connection")
+
+        # ── Idle watchdog: self-end after silence (standby-spawned runs) ─
+        # The standby launches the agent with SENSEI_SESSION_IDLE_MINUTES set,
+        # so a finished conversation winds down on its own and the mic returns
+        # to the wake listener. Manual `sensei-agent console` runs leave it
+        # off (0) and keep running until Ctrl+C. Every user turn resets the
+        # clock (see the turn-logging hook below).
+        stop_event = asyncio.Event()
+        idle_minutes = float(os.environ.get("SENSEI_SESSION_IDLE_MINUTES", "0") or 0)
+        last_activity = time.monotonic()
+        idle_task: asyncio.Task | None = None
+        if idle_minutes > 0:
+            async def _idle_watch() -> None:
+                while True:
+                    await asyncio.sleep(10)
+                    if time.monotonic() - last_activity >= idle_minutes * 60:
+                        logger.info(
+                            "Session idle for %.0f min — ending session", idle_minutes
+                        )
+                        stop_event.set()
+                        return
+
+            idle_task = asyncio.create_task(_idle_watch())
+
+        # ── Memory: log every turn so future sessions can recall it ────
+        try:
+            from sensei import memory_store as _mem
+
+            def _on_item(ev) -> None:
+                nonlocal last_activity
+                try:
+                    item = getattr(ev, "item", None)
+                    role = getattr(item, "role", "")
+                    if role == "user":
+                        last_activity = time.monotonic()
+                    text = (getattr(item, "raw_text_content", None) or "").strip()
+                    if role in ("user", "assistant") and text:
+                        _mem.log_turn(role, text)
+                        # Push the turn to the HUD's WebSocket stream too, so
+                        # the transcript updates live instead of on a poll.
+                        from sensei import hud_state as _hud
+                        _hud.publish_event(
+                            "conversation", {"role": role, "text": text}
+                        )
+                except Exception:
+                    pass
+
+            session.on("conversation_item_added", _on_item)
+        except Exception:
+            logger.debug("Memory turn-logging unavailable", exc_info=True)
+
+        # ── HUD: publish live state so the dashboard orb tracks SENSEI ──
+        # LiveKit reports the agent state (idle/listening/thinking/speaking)
+        # via `agent_state_changed`. We publish it through hud_state, which
+        # both mirrors it to the state JSON file (separate-process HUDs) and
+        # pushes it over the in-process event bus → the WebSocket → the orb,
+        # so the orb reacts instantly instead of on the next poll.
+        try:
+            from sensei import hud_state as _hud
+
+            def _on_state(ev) -> None:
+                try:
+                    _hud.publish_event(
+                        "state", {"state": getattr(ev, "new_state", "idle")}
+                    )
+                except Exception:
+                    pass
+
+            session.on("agent_state_changed", _on_state)
+        except Exception:
+            logger.debug("HUD state publisher unavailable", exc_info=True)
+
+        # ── HUD activity line: stream which tool SENSEI is running ─────
+        # LiveKit emits a flat tool-lifecycle event (tool_call_started →
+        # tool_call_updated → tool_call_ended); we forward start/end so the
+        # page can show a live "checking the weather…" line under the orb.
+        try:
+            from sensei import hud_state as _hud
+
+            _tool_names: dict[str, str] = {}
+
+            def _on_tool(ev) -> None:
+                try:
+                    update = getattr(ev, "update", None)
+                    utype = getattr(update, "type", "")
+                    if utype == "tool_call_started":
+                        fnc = getattr(update, "function_call", None)
+                        name = getattr(fnc, "name", "") or "tool"
+                        if name:
+                            _tool_names[getattr(fnc, "call_id", "")] = name
+                            _hud.publish_event(
+                                "tool", {"name": name, "status": "started"}
+                            )
+                    elif utype == "tool_call_ended":
+                        name = _tool_names.pop(getattr(update, "call_id", ""), "")
+                        if name:
+                            _hud.publish_event(
+                                "tool",
+                                {
+                                    "name": name,
+                                    "status": getattr(update, "status", "done"),
+                                },
+                            )
+                except Exception:
+                    pass
+
+            session.on("tool_execution_updated", _on_tool)
+        except Exception:
+            logger.debug("HUD tool-activity publisher unavailable", exc_info=True)
+
+        # ── HUD controls: mute / mic / end-session from the page ────────
+        # The dashboard's POST /api/command calls back into this handler, so
+        # the page buttons can mute SENSEI's output, toggle the mic, or end
+        # the session without touching the terminal.
+        try:
+            from sensei import hud_state as _hud
+
+            agent_loop = asyncio.get_running_loop()
+
+            def _command(action: str, payload: dict) -> dict:
+                if action == "end_session":
+                    # Hop onto the agent's loop so the entrypoint's wait
+                    # below unblocks; the session then shuts down cleanly and
+                    # (console mode) the worker exits.
+                    agent_loop.call_soon_threadsafe(stop_event.set)
+                    return {"ok": True}
+                if action == "mic":
+                    enabled = bool(payload.get("enabled", not session.input.audio_enabled))
+                    session.input.set_audio_enabled(enabled)
+                    return {"ok": True, "mic": session.input.audio_enabled}
+                if action == "speak":
+                    enabled = bool(
+                        payload.get("enabled", not session.output.audio_enabled)
+                    )
+                    session.output.set_audio_enabled(enabled)
+                    return {"ok": True, "speak": session.output.audio_enabled}
+                if action == "status":
+                    return {
+                        "ok": True,
+                        "mic": session.input.audio_enabled,
+                        "speak": session.output.audio_enabled,
+                    }
+                return {"ok": False, "error": f"unknown action: {action}"}
+
+            _hud.register_command_handler(_command)
+        except Exception:
+            logger.debug("HUD command handler unavailable", exc_info=True)
 
         # ── Proactive background agent ────────────────────────────────
         proactive_agent = ProactiveAgent(session=session)
@@ -180,14 +442,43 @@ async def entrypoint(ctx: JobContext) -> None:
             greeting = "Good afternoon, boss. What do you need?"
         else:
             greeting = "Good evening, boss. What are we up to tonight?"
+
+        # Memory review nudge — once per threshold of new facts (0 disables).
+        try:
+            from sensei import memory_store as _mem
+            raw = os.environ.get("SENSEI_MEMORY_NUDGE_EVERY", "").strip()
+            threshold = max(10, int(raw)) if raw else 25
+            if threshold and _mem.nudge_due(threshold):
+                count = _mem.count_facts()
+                greeting += (
+                    f" Also, your memory now holds {count} entries — "
+                    "say 'what do you remember' anytime, or 'clear your "
+                    "memory' to start fresh."
+                )
+                _mem.mark_nudge_done()
+        except Exception:
+            pass
         await session.say(greeting)
 
-        # ── Stay alive until user disconnects (Ctrl+C) ────────────────
-        await asyncio.Event().wait()
+        # ── Stay alive until user disconnects (Ctrl+C) or the HUD's
+        #    "end session" button trips stop_event ─────────────────────
+        await stop_event.wait()
     finally:
+        if idle_task is not None:
+            idle_task.cancel()
+
         # Ensure the proactive agent is stopped
         if proactive_agent is not None:
             await proactive_agent.stop()
+
+        # Session over — clear the HUD state so a stale orb can't stay lit.
+        try:
+            from sensei import hud_state as _hud
+
+            _hud.clear_state()
+            _hud.unregister_command_handler()
+        except Exception:
+            pass
 
         logger.info("SENSEI agent session ended")
 

@@ -1,8 +1,8 @@
-"""FastMCP server — exposes SENSEI's 38 tools over SSE transport.
+"""FastMCP server — exposes SENSEI's tools over SSE transport.
 
 Every tool uses a **free API that requires no key or registration**.
 Tools are defined in ``src/sensei/tools/`` — each module registers its
-tools via a ``register(mcp)`` function.
+tools via a ``register(mcp)`` function (currently ~46 tools).
 
 Run with::
 
@@ -19,7 +19,7 @@ from sensei.tools import register_all_tools
 # Create the MCP server instance
 mcp = FastMCP("sensei-server")
 
-# Register all 38 tools from the tools/ package
+# Register all tools from the tools/ package
 register_all_tools(mcp)
 
 

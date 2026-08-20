@@ -2,18 +2,19 @@
 
 **A voice-activated personal AI assistant** — inspired by J.A.R.V.I.S. and FRIDAY from Iron Man.
 
-SENSEI is a real-time voice assistant that runs on your local machine. Speak naturally, and it listens, thinks, and responds in a warm, human-like voice. It can answer questions, run tools, open browser tabs, and eventually remember everything you've told it.
+SENSEI is a real-time voice assistant that runs on your local machine. Speak naturally, and it listens, thinks, and responds in a warm, human-like voice. It can answer questions, run tools, open browser tabs, set reminders, and eventually remember everything you've told it.
 
 ---
 
 ## ✨ Features
 
 - **🎤 Real-time voice conversation** — mic in, voice out, sub-second latency
-- **🧠 LLM-powered reasoning** — Groq Llama 3.1 for fast, smart responses
-- **🔧 Tool calling** — SENSEI can run tools (get time, search web, open tabs, and more coming)
-- **🗣️ Smart TTS routing** — short acknowledgments via local TTS (free), longer responses via ElevenLabs (high-quality)
+- **🧠 LLM-powered reasoning** — Gemini (gemini-3.6-flash) with automatic fallback rotation across a 6-model chain + **Groq Llama** as a cross-provider fallback when Gemini quota runs out; reasons silently before answering (native thinking, never spoken), and the HUD can stream that reasoning live via an opt-in "Show reasoning" panel
+- **🔧 Tool calling** — SENSEI can run ~40 tools (weather, news, stocks, browser tabs, system control, reminders, and more)
+- **🗣️ Never silent TTS** — a 4-tier voice ladder (EdgeTTS → ElevenLabs → Kokoro → SAPI5) falls back automatically; optionally driven by a local neural voice, **jane**, via PocketTTS
+- **👂 Deaf-proof STT** — Groq Whisper rotates between whisper-large-v3 and whisper-large-v3-turbo when one hits its rate limit
 - **🎯 Interruption support** — speak while SENSEI is talking to cut in
-- **🔌 Extensible MCP server** — add new tools easily via FastMCP
+- **🔌 Extensible MCP server** — add new tools easily via FastMCP (auto-starts in-process)
 
 ---
 
@@ -45,9 +46,9 @@ cp .env.example .env
 | Service | Used For | Get It |
 |---------|----------|--------|
 | LiveKit Cloud | Audio streaming (WebRTC) | [livekit.cloud](https://livekit.cloud) |
-| Sarvam AI | Speech-to-Text | [sarvam.ai](https://sarvam.ai) |
-| Groq | LLM (Llama 3.1) | [groq.com](https://groq.com) |
-| ElevenLabs | Text-to-Speech | [elevenlabs.io](https://elevenlabs.io) |
+| Gemini (`GEMINI_API_KEY`) | LLM reasoning (primary) | [aistudio.google.com](https://aistudio.google.com) |
+| Groq (`GROQ_API_KEY`) | Speech-to-Text (Whisper) + LLM fallback (Llama) | [groq.com](https://groq.com) |
+| ElevenLabs | Premium TTS tier (optional — skipped if empty) | [elevenlabs.io](https://elevenlabs.io) |
 
 ### Run
 
@@ -57,22 +58,32 @@ cp .env.example .env
 uv run sensei-agent console
 ```
 
-Once running, speak to SENSEI and it will respond. Say *"Good to have you back, boss."*
+Once running, speak to SENSEI and it will respond with a time-aware greeting.
 
 > **Power users:** you can run the tool server as a separate process instead —
 > start `uv run sensei-server` in another terminal first, then start the agent.
 > The agent detects the running server and connects to it.
+
+> **Voice:** SENSEI uses the 4-tier voice ladder by default (EdgeTTS cloud voice).
+> To use the local PocketTTS voice (**jane**, fully offline, ~1 GB RAM) set
+> `SENSEI_TTS_ENGINE=pocket` in `.env`. On weak laptops, `SENSEI_TTS_ENGINE=hybrid`
+> keeps jane for short sentences and routes long ones to EdgeTTS so speech
+> never stutters (`SENSEI_HYBRID_MAX_CHARS` tunes the cutoff, default 80).
 
 ---
 
 ## 🏗️ Architecture
 
 ```
-Mic → LiveKit (WebRTC) → Silero VAD → Sarvam STT → Groq LLM → ElevenLabs TTS → Speaker
-                                                                        │
-                                                                   FastMCP Server
-                                                                   (tools: get_time, etc.)
+Mic → LiveKit (WebRTC) → Silero VAD → Groq Whisper STT → Gemini LLM → TTS ladder → Speaker
+                                                                     │
+                                                                FastMCP Server
+                                                             (~40 tools, in-process)
 ```
+
+- **STT:** Groq Whisper with model rotation (`stt_guard.py`)
+- **LLM:** Gemini with 6-model quota rotation + Groq Llama cross-provider fallback (`llm_guard.py`)
+- **TTS:** EdgeTTS → ElevenLabs → Kokoro → SAPI5 fallback ladder; or local PocketTTS "jane"
 
 All components run locally. Audio streams through LiveKit Cloud for WebRTC transport.
 
@@ -83,12 +94,20 @@ All components run locally. Audio streams through LiveKit Cloud for WebRTC trans
 ```
 sensei/
 ├── src/sensei/
-│   ├── __main__.py       # CLI entry points
-│   ├── config.py         # API key management
+│   ├── __main__.py       # CLI entry points (sensei-agent / sensei-server)
+│   ├── config.py         # API key & settings management
+│   ├── voice_agent.py    # Voice pipeline (STT → LLM → TTS) + system prompt
+│   ├── llm_guard.py      # Gemini + Groq model rotation & quota parking
+│   ├── stt_guard.py      # Groq Whisper model rotation
+│   ├── tts_fallback.py   # 4-tier TTS voice ladder + LiveKit adapters
+│   ├── tts_engine.py     # Local PocketTTS engine (voice "jane")
 │   ├── mcp_server.py     # FastMCP tool server
-│   ├── mcp_client.py     # MCP client integration
-│   ├── voice_agent.py    # Voice pipeline (STT → LLM → TTS)
-│   └── tts_manager.py    # Smart TTS routing engine
+│   ├── mcp_client.py     # MCP client integration (auto-start server)
+│   ├── proactive_agent.py# Background alerts (watchlist, reminders)
+│   ├── reminder_store.py # Persistent JSON reminder store
+│   ├── standby.py        # Background standby: modes + wake word + Caps Lock (FRIDAY 1+2)
+│   ├── wake_word.py      # openWakeWord "SENSEI" listener (local, free)
+│   └── tools/            # Tool modules (web, weather, finance, desktop, …)
 ├── pyproject.toml        # Project config & dependencies
 └── SENSEI_Master_Document.md  # Full architecture & roadmap
 ```
@@ -101,10 +120,11 @@ sensei/
 |-------|--------|
 | **0 — Environment Setup** | ✅ Complete |
 | **1 — Voice Loop Alive** | ✅ Complete |
-| **2 — Tools & Actions** | ⬅️ In progress |
-| **3 — Memory & Context** | 🔜 Next |
-| **4 — Agentic Reasoning** | 🔜 Planned |
-| **5 — Dashboard & Polish** | 🔜 Planned |
+| **2 — Tools & Actions** | ✅ Complete |
+| **3 — Memory & Context** | ✅ Built (v1) — SQLite conversation log + durable facts, keyword recall |
+| **4 — Agentic Reasoning** | ✅ Complete (interruptions, tool chaining, proactive agent, quota guards, silent-reasoning scratchpad) |
+| **5 — Breadth** | 🔜 Planned |
+| **6 — Dashboard & Polish** | 🚧 In progress (dashboard v1 + FRIDAY Steps 1+2 built — background standby at login, Caps Lock talk-toggle w/ LED, wake word listener ready for the custom "SENSEI" model; demo video pending) |
 
 ---
 
@@ -119,7 +139,23 @@ uv run sensei-server
 
 # Run as Python module
 python -m sensei server
+
+# One-command start: SENSEI + her HUD together (browser opens automatically)
+uv run sensei-agent console
+
+# Or run the HUD on its own (review-only) — then open http://127.0.0.1:8090
+uv run sensei-agent dashboard
 python -m sensei agent
+
+# Background standby (FRIDAY): hosts the HUD, listens for the wake word,
+# hooks Caps Lock — run it manually, or autostart at login:
+uv run sensei-agent standby
+uv run sensei-agent hud-autostart on      # off / status also available
+
+# To enable wake-by-name, train the custom "SENSEI" model (free, openWakeWord
+# Colab — https://github.com/dscripka/openWakeWord) and drop the .onnx file at
+# models/sensei.onnx (or point SENSEI_WAKE_MODEL at it). Until then, the
+# standby runs with Caps Lock only.
 ```
 
 ---

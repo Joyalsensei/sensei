@@ -21,11 +21,24 @@ dependencies = [
     "pycaw>=20251023",
     "pyperclip>=1.9",
     "pygetwindow>=0.0.9",
+    "kokoro-onnx>=0.5.0",
+    "soundfile>=0.14.0",
+    "numpy>=2.4.6",
+    "edge-tts>=7.2.8",
+    # Local offline TTS (Kyutai Pocket TTS — see src/sensei/tts_engine.py).
+    # On Linux, install torch CPU-only separately to avoid the CUDA wheel:
+    #   uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+    "pocket-tts>=0.1",
+    "sounddevice>=0.5",
+    # FRIDAY Steps 1+2: background standby — local wake word + Caps Lock hook
+    "openwakeword>=0.6.0",
+    "pynput>=1.7.6",
 ]
 
 [project.scripts]
 sensei-server = "sensei.__main__:run_server"
 sensei-agent = "sensei.__main__:run_agent"
+sensei-dashboard = "sensei.dashboard:main"
 
 [build-system]
 requires = ["hatchling"]

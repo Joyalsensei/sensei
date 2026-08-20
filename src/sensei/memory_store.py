@@ -1,0 +1,381 @@
+"""Persistent memory store — SQLite conversation log + durable facts.
+
+Everything lives in one local file, ``Documents/sensei_notes/sensei_memory.db``
+(the same folder as the reminders file) and never leaves the machine.
+
+Two kinds of memory:
+
+* **Conversation log** — every user/assistant turn, appended automatically.
+  This is the "what did we talk about" recall.
+* **Facts** — the durable, worth-remembering bits (preferences, decisions,
+  project details) stored by SENSEI via the ``store_memory()`` tool. Searched
+  by keyword overlap (milliseconds, no embedding model) and injected into the
+  prompt at session start so recall happens just when needed.
+
+Deliberately lightweight: stdlib ``sqlite3`` only, no new dependency, no
+background indexing, no resident models. The DB is a few MB even after
+thousands of turns.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import sqlite3
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# ── Store location ───────────────────────────────────────────────────────────
+_STORE_DIR = Path.home() / "Documents" / "sensei_notes"
+_DB_PATH = _STORE_DIR / "sensei_memory.db"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS conversation_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS facts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    times_used INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+"""
+
+# SQLite connections aren't shared across threads — every operation opens a
+# short-lived connection and serializes on this lock (writes are tiny).
+_lock = threading.Lock()
+
+# Common words that carry no recall signal for keyword search.
+_STOPWORDS = {
+    "the", "a", "an", "and", "or", "but", "if", "to", "of", "in", "on",
+    "for", "with", "is", "are", "was", "were", "be", "been", "i", "you",
+    "my", "your", "me", "it", "that", "this", "these", "those", "do",
+    "does", "did", "what", "when", "where", "how", "why", "can", "could",
+    "should", "would", "will", "want", "need", "please", "tell", "about",
+    "from", "have", "has", "had", "not", "no", "yes", "sir", "boss", "like",
+    "just", "really", "okay", "ok", "also", "then", "there", "here", "some",
+    "thing", "things", "one", "get", "got", "going", "know",
+}
+
+# Facts whose token overlap is at least this are treated as duplicates.
+_DUP_JACCARD = 0.7
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _connect() -> sqlite3.Connection:
+    _STORE_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(_DB_PATH)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.executescript(_SCHEMA)
+    return conn
+
+
+# ── Token helpers ────────────────────────────────────────────────────────────
+
+def _tokens(text: str) -> set[str]:
+    """Lowercased content words — the recall signal for keyword search."""
+    return set(re.findall(r"[a-z0-9']+", text.lower())) - _STOPWORDS
+
+
+def _jaccard(a: str, b: str) -> float:
+    ta, tb = _tokens(a), _tokens(b)
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
+
+
+def _fact_row(r: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": r["id"],
+        "text": r["text"],
+        "category": r["category"],
+        "created_at": r["created_at"],
+        "last_used_at": r["last_used_at"],
+        "times_used": r["times_used"],
+    }
+
+
+# ── Conversation log ─────────────────────────────────────────────────────────
+
+def log_turn(role: str, text: str) -> None:
+    """Append one conversation turn (``role`` in user/assistant)."""
+    text = text.strip()
+    if not text or role not in ("user", "assistant"):
+        return
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                "INSERT INTO conversation_log (role, text, created_at) VALUES (?, ?, ?)",
+                (role, text, _now()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def recent_conversation(limit: int = 8) -> list[dict[str, Any]]:
+    """The most recent turns, oldest-first (for prompt injection)."""
+    with _lock:
+        conn = _connect()
+        try:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT role, text, created_at FROM conversation_log "
+                "ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        finally:
+            conn.close()
+    return [dict(r) for r in reversed(rows)]
+
+
+# ── Facts ────────────────────────────────────────────────────────────────────
+
+def add_fact(text: str, category: str = "") -> int | None:
+    """Store a durable fact, deduplicating near-duplicates.
+
+    A near-verbatim repeat (identical text) is skipped and the existing fact
+    id is returned. A *correction* — a near-duplicate whose text differs, e.g.
+    a fixed spelling like "Joel" → "Joyal" — **updates the existing fact in
+    place**, so the newest version always wins instead of being silently
+    dropped. Unrelated text is stored as a new fact.
+
+    Returns the fact id (existing one on dedupe/update), or ``None`` if the
+    text was empty.
+    """
+    text = text.strip()
+    if not text:
+        return None
+    with _lock:
+        conn = _connect()
+        try:
+            existing = conn.execute("SELECT id, text FROM facts").fetchall()
+            for fid, ftext in existing:
+                if _jaccard(text, ftext) >= _DUP_JACCARD:
+                    if text == ftext:
+                        logger.info("Duplicate fact (existing id=%s)", fid)
+                    else:
+                        # A correction/refinement of an existing memory —
+                        # overwrite it so the newest version wins. Keep the
+                        # original category unless the correction names one.
+                        if (category or "").strip():
+                            conn.execute(
+                                "UPDATE facts SET text = ?, category = ? WHERE id = ?",
+                                (text, (category or "").strip(), fid),
+                            )
+                        else:
+                            conn.execute(
+                                "UPDATE facts SET text = ? WHERE id = ?",
+                                (text, fid),
+                            )
+                        conn.commit()
+                        logger.info(
+                            "Fact updated (existing id=%s): %r", fid, text
+                        )
+                    return fid
+            cur = conn.execute(
+                "INSERT INTO facts (text, category, created_at) VALUES (?, ?, ?)",
+                (text, (category or "").strip(), _now()),
+            )
+            conn.commit()
+            logger.info("Fact stored: %r", text)
+            return int(cur.lastrowid)
+        finally:
+            conn.close()
+
+
+def search_facts(query: str, limit: int = 5) -> list[dict[str, Any]]:
+    """Facts relevant to ``query``, by keyword overlap (fast, no embeddings).
+
+    Facts with no keyword overlap are excluded; hits are ordered by match
+    strength then recency, and their usage counter is bumped.
+    """
+    q_tokens = _tokens(query)
+    with _lock:
+        conn = _connect()
+        try:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id, text, category, created_at, last_used_at, times_used "
+                "FROM facts"
+            ).fetchall()
+        finally:
+            conn.close()
+
+    if not q_tokens:
+        return [_fact_row(r) for r in rows[:limit]]
+
+    scored: list[tuple[int, sqlite3.Row]] = []
+    for r in rows:
+        overlap = len(q_tokens & _tokens(r["text"]))
+        if overlap:
+            scored.append((overlap, r))
+    scored.sort(key=lambda x: (-x[0], x[1]["created_at"]))
+    hits = [_fact_row(r) for _, r in scored[:limit]]
+
+    if hits:
+        with _lock:
+            conn = _connect()
+            try:
+                conn.executemany(
+                    "UPDATE facts SET times_used = times_used + 1, "
+                    "last_used_at = ? WHERE id = ?",
+                    [(_now(), h["id"]) for h in hits],
+                )
+                conn.commit()
+            finally:
+                conn.close()
+    return hits
+
+
+def recent_facts(limit: int = 5) -> list[dict[str, Any]]:
+    """The most recently stored facts."""
+    with _lock:
+        conn = _connect()
+        try:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id, text, category, created_at, last_used_at, times_used "
+                "FROM facts ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        finally:
+            conn.close()
+    return [_fact_row(r) for r in rows]
+
+
+def list_facts() -> list[dict[str, Any]]:
+    """Every stored fact, oldest first."""
+    with _lock:
+        conn = _connect()
+        try:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id, text, category, created_at, last_used_at, times_used "
+                "FROM facts ORDER BY id"
+            ).fetchall()
+        finally:
+            conn.close()
+    return [_fact_row(r) for r in rows]
+
+
+def count_facts() -> int:
+    with _lock:
+        conn = _connect()
+        try:
+            return int(conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0])
+        finally:
+            conn.close()
+
+
+def clear_memory() -> dict[str, int]:
+    """Delete everything (conversation log + facts). Returns counts removed."""
+    with _lock:
+        conn = _connect()
+        try:
+            facts = int(conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0])
+            turns = int(conn.execute("SELECT COUNT(*) FROM conversation_log").fetchone()[0])
+            conn.execute("DELETE FROM facts")
+            conn.execute("DELETE FROM conversation_log")
+            conn.execute("DELETE FROM meta WHERE key = 'last_nudge_count'")
+            conn.commit()
+        finally:
+            conn.close()
+    logger.info("Memory cleared (%d facts, %d turns)", facts, turns)
+    return {"facts": facts, "turns": turns}
+
+
+# ── Prompt context block ─────────────────────────────────────────────────────
+
+def build_context_block(max_facts: int = 5, max_turns: int = 4) -> str:
+    """A short memory digest for the system prompt.
+
+    Only included when there is something worth saying, so an empty memory
+    adds zero tokens.
+    """
+    parts: list[str] = []
+
+    facts = recent_facts(max_facts)
+    if facts:
+        lines = [f"- {f['text']}" for f in facts]
+        parts.append("Things I know about the user:\n" + "\n".join(lines))
+
+    turns = recent_conversation(max_turns)
+    if turns:
+        lines = []
+        for t in turns:
+            who = "User" if t["role"] == "user" else "SENSEI"
+            lines.append(f"{who}: {t['text'][:160]}")
+        parts.append("Recent conversation:\n" + "\n".join(lines))
+
+    return "\n\n".join(parts)
+
+
+# ── Review nudge (meta) ──────────────────────────────────────────────────────
+
+def _get_meta(key: str) -> str:
+    with _lock:
+        conn = _connect()
+        try:
+            row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+            return row[0] if row else ""
+        finally:
+            conn.close()
+
+
+def _set_meta(key: str, value: str) -> None:
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def nudge_due(threshold: int) -> bool:
+    """True when the fact count has grown by ``threshold`` since the last nudge.
+
+    This is the gentle "your memory has grown — review it?" reminder. A
+    threshold of 0 disables it.
+    """
+    if threshold <= 0:
+        return False
+    try:
+        count = count_facts()
+        if count < threshold:
+            return False
+        last = 0
+        raw = _get_meta("last_nudge_count")
+        if raw:
+            last = int(raw)
+        return (count - last) >= threshold
+    except Exception:
+        return False
+
+
+def mark_nudge_done() -> None:
+    """Record the current fact count so the next nudge waits another threshold."""
+    _set_meta("last_nudge_count", str(count_facts()))
