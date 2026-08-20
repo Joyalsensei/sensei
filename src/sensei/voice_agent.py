@@ -302,6 +302,27 @@ async def entrypoint(ctx: JobContext) -> None:
 
             idle_task = asyncio.create_task(_idle_watch())
 
+        # ── HUD heartbeat: keep the state file fresh so the dashboard
+        #    never shows OFFLINE while SENSEI is alive ────────────────
+        # The state file is timestamped; the dashboard treats it as stale
+        # after _STALE_AFTER_S (120s).  Without heartbeats, an idle agent
+        # (no state changes) makes the file go stale and the HUD shows
+        # OFFLINE even though the agent is running.
+        _current_state = ["idle"]
+        _hb_interval = 30  # seconds
+
+        async def _heartbeat() -> None:
+            while True:
+                await asyncio.sleep(_hb_interval)
+                try:
+                    from sensei import hud_state as _hud
+
+                    _hud.publish_event("state", {"state": _current_state[0]})
+                except Exception:
+                    pass
+
+        _hb_task = asyncio.create_task(_heartbeat())
+
         # ── Memory: log every turn so future sessions can recall it ────
         try:
             from sensei import memory_store as _mem
@@ -340,9 +361,9 @@ async def entrypoint(ctx: JobContext) -> None:
 
             def _on_state(ev) -> None:
                 try:
-                    _hud.publish_event(
-                        "state", {"state": getattr(ev, "new_state", "idle")}
-                    )
+                    new = getattr(ev, "new_state", "idle")
+                    _current_state[0] = new
+                    _hud.publish_event("state", {"state": new})
                 except Exception:
                     pass
 
@@ -465,6 +486,7 @@ async def entrypoint(ctx: JobContext) -> None:
     finally:
         if idle_task is not None:
             idle_task.cancel()
+        _hb_task.cancel()
 
         # Ensure the proactive agent is stopped
         if proactive_agent is not None:
