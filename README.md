@@ -2,8 +2,6 @@
 
 **A voice-activated personal AI assistant** — inspired by J.A.R.V.I.S. and FRIDAY from Iron Man.
 
-> *"Build me, and I will teach you."*
-
 SENSEI is a real-time voice assistant that runs on your local machine. Speak naturally, and it listens, thinks, and responds in a warm, human-like voice. It can answer questions, run tools, open browser tabs, and eventually remember everything you've told it.
 
 ---
