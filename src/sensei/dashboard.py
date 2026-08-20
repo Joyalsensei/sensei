@@ -803,7 +803,7 @@ _PAGE = """<!DOCTYPE html>
     if (!_firstReconcile && Date.now() - lastLiveTs < 10000) return;
     _firstReconcile = false;
     try {
-      const r = await fetch("/api/state");
+      const r = await fetch("/api/state?_=" + Date.now());
       const data = await r.json();
       last = data;
       setState(data.agent_state);
@@ -832,7 +832,7 @@ _PAGE = """<!DOCTYPE html>
   reconcile = async function() {
     dbgLog("reconcile() called  lastLiveTs=" + (Date.now() - lastLiveTs) + "ms ago");
     try {
-      const r = await fetch("/api/state");
+      const r = await fetch("/api/state?_=" + Date.now());
       const data = await r.json();
       dbgLog("poll OK  state=" + data.agent_state + "  cpu=" + (data.system.cpu_percent || "?") + "%");
       last = data;
@@ -849,7 +849,7 @@ _PAGE = """<!DOCTYPE html>
   connectWS = function() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     dbgLog("WS connecting to " + proto + "//" + location.host + "/ws");
-    const ws = new WebSocket(proto + "//" + location.host + "/ws");
+    const ws = new WebSocket(proto + "//" + location.host + "/ws?_=" + Date.now());
     ws.onopen = function() { setWSStatus(true); dbgLog("WS CONNECTED"); };
     ws.onmessage = function(e) { try { handleEvent(JSON.parse(e.data)); } catch (_) {} };
     ws.onclose = function() { setWSStatus(false); dbgLog("WS closed - reconnecting in 3s"); setTimeout(connectWS, 3000); };
@@ -875,12 +875,16 @@ _PAGE = """<!DOCTYPE html>
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
-    resp = HTMLResponse(_PAGE)
-    # Prevent the browser from caching stale HTML — the JS has live
-    # WebSocket + HTTP poll logic that must always be the latest version.
-    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    # Force browser to reload — embed a unique version string so the
+    # browser can never serve a stale cached copy.
+    import time as _time
+    _v = str(int(_time.time()))
+    page = _PAGE.replace("</head>", f'<meta http-equiv="Cache-Control" content="no-cache"><!--v{_v}--></head>')
+    resp = HTMLResponse(page)
+    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
     resp.headers["Pragma"] = "no-cache"
     resp.headers["Expires"] = "0"
+    resp.headers["X-Version"] = _v
     return resp
 
 
