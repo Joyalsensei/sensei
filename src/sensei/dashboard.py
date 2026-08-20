@@ -730,6 +730,9 @@ _PAGE = """<!DOCTYPE html>
         if (last) last.agent_state = ev.state;
         break;
       case "system":
+        // System stats don't count as "live" — they arrive every 2s even
+        // when SENSEI isn't running, which prevents reconcile() from
+        // falling back to /api/state when the agent stops publishing.
         if (last) last.system = ev.data;
         sysEl.innerHTML = chipsHTML(ev.data);
         break;
@@ -776,9 +779,10 @@ _PAGE = """<!DOCTYPE html>
   function connectWS() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(proto + "//" + location.host + "/ws");
+    ws.onopen = () => { setWSStatus(true); };
     ws.onmessage = (e) => { try { handleEvent(JSON.parse(e.data)); } catch (_) {} };
-    ws.onclose = () => { setTimeout(connectWS, 3000); };
-    ws.onerror = () => {};
+    ws.onclose = () => { setWSStatus(false); setTimeout(connectWS, 3000); };
+    ws.onerror = () => { setWSStatus(false); };
   }
   connectWS();
 
@@ -801,6 +805,17 @@ _PAGE = """<!DOCTYPE html>
   }
   reconcile();
   setInterval(reconcile, 5000);
+
+  // ── Connection status indicator ───────────────────────────────────────
+  // Show a small dot so the user can see if the WebSocket is connected.
+  const statusDot = document.createElement("div");
+  statusDot.style.cssText = "position:fixed;top:12px;right:12px;width:10px;height:10px;border-radius:50%;background:#ef4444;z-index:999;transition:background .3s";
+  statusDot.title = "WebSocket: disconnected";
+  document.body.appendChild(statusDot);
+  function setWSStatus(connected) {
+    statusDot.style.background = connected ? "#4ade80" : "#ef4444";
+    statusDot.title = "WebSocket: " + (connected ? "connected" : "disconnected");
+  }
 </script>
 </body>
 </html>
