@@ -831,8 +831,14 @@ _PAGE = """<!DOCTYPE html>
 
 
 @app.get("/", response_class=HTMLResponse)
-def index() -> str:
-    return _PAGE
+def index() -> HTMLResponse:
+    resp = HTMLResponse(_PAGE)
+    # Prevent the browser from caching stale HTML — the JS has live
+    # WebSocket + HTTP poll logic that must always be the latest version.
+    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    return resp
 
 
 # ── Running modes ────────────────────────────────────────────────────────────
