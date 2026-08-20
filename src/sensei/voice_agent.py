@@ -26,6 +26,7 @@ from livekit.agents import (
     cli,
 )
 from livekit.agents.voice.agent_session import SessionConnectOptions
+from livekit.plugins import openai as _openai_plugin
 from sensei.llm_guard import QuotaGuardLLM
 from sensei.proactive_agent import ProactiveAgent
 from sensei.stt_guard import FallbackSTT
@@ -85,8 +86,6 @@ async def entrypoint(ctx: JobContext) -> None:
     _extra_engines: list = []
     if cfg.groq_api_key:
         try:
-            from livekit.plugins import openai as _openai_plugin
-
             _groq_all = [cfg.groq_llm_model, *cfg.groq_llm_fallback_models]
             _groq_seen: set[str] = set()
             for _m in _groq_all:
