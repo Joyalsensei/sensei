@@ -75,15 +75,37 @@ Once running, speak to SENSEI and it will respond with a time-aware greeting.
 ## 🏗️ Architecture
 
 ```
-Mic → LiveKit (WebRTC) → Silero VAD → Groq Whisper STT → Gemini LLM → TTS ladder → Speaker
-                                                                     │
-                                                                FastMCP Server
-                                                             (~40 tools, in-process)
+Mic → LiveKit (WebRTC) → Silero VAD → Groq Whisper STT → LLM chain → TTS ladder → Speaker
+                                         (model rotation)      │                        │
+                                           ┌───────────────────┘                        │
+                                           │                                            │
+                                     QuotaGuardLLM                                      │
+                                   ┌────────┴────────┐                                  │
+                                   │                 │                                  │
+                            Gemini chain        Groq fallback                           │
+                          (6 models,           (3 models,                               │
+                       5 RPM each)          30 RPM each)                               │
+                        3.6-flash              Llama 8B                                │
+                        3.5-flash              Qwen 27B                                │
+                       3-flash-preview        GPT-OSS 120B                              │
+                       3.1-flash-lite           │                                      │
+                       3.5-flash-lite           │                                      │
+                       flash-latest             │                                      │
+                            │                   │                                      │
+                            └───────┬───────────┘                                      │
+                                    │                                                   │
+                              rotates on                                                  │
+                           429 / 404 / 504                                               │
+                                                                                         │
+                          ┌──────────────────────────────────────────────────────────────┘
+                          │
+                    FastMCP Server
+                 (~40 tools, in-process)
 ```
 
-- **STT:** Groq Whisper with model rotation (`stt_guard.py`)
-- **LLM:** Gemini with 6-model quota rotation + Groq Llama cross-provider fallback (`llm_guard.py`)
-- **TTS:** EdgeTTS → ElevenLabs → Kokoro → SAPI5 fallback ladder; or local PocketTTS "jane"
+- **STT:** Groq Whisper with model rotation (`stt_guard.py`) — rotates on 429
+- **LLM:** Gemini 6-model chain + Groq 3-model cross-provider fallback (`llm_guard.py`) — rotates on 429/404/504, parks exhausted models until their window resets
+- **TTS:** EdgeTTS → ElevenLabs → Kokoro → SAPI5 fallback ladder (`tts_fallback.py`); or local PocketTTS "jane" (`tts_engine.py`)
 
 All components run locally. Audio streams through LiveKit Cloud for WebRTC transport.
 
