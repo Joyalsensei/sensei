@@ -814,6 +814,49 @@ _PAGE = """<!DOCTYPE html>
   reconcile();
   setInterval(reconcile, 3000);
 
+  // ── Debug overlay (temporary) ──────────────────────────────────────────
+  const dbg = document.createElement("div");
+  dbg.style.cssText = "position:fixed;bottom:0;left:0;right:0;background:rgba(0,0,0,.88);color:#0f0;font:11px monospace;padding:8px 12px;z-index:9999;max-height:140px;overflow:auto;white-space:pre-wrap";
+  document.body.appendChild(dbg);
+  let _dbgLines = [];
+  function dbgLog(msg) {
+    _dbgLines.push(new Date().toLocaleTimeString() + " " + msg);
+    if (_dbgLines.length > 20) _dbgLines.shift();
+    dbg.textContent = _dbgLines.join("\n");
+  }
+  dbgLog("JS loaded OK");
+  dbgLog("lastLiveTs=" + lastLiveTs + "  last=" + (last ? "set" : "null"));
+
+  // Patch reconcile to log
+  const _origReconcile = reconcile;
+  reconcile = async function() {
+    dbgLog("reconcile() called  lastLiveTs=" + (Date.now() - lastLiveTs) + "ms ago");
+    try {
+      const r = await fetch("/api/state");
+      const data = await r.json();
+      dbgLog("poll OK  state=" + data.agent_state + "  cpu=" + (data.system.cpu_percent || "?") + "%");
+      last = data;
+      setState(data.agent_state);
+      sysEl.innerHTML = chipsHTML(data.system);
+      if (revealed) renderPrivate();
+    } catch (e) {
+      dbgLog("poll FAILED: " + e.message);
+    }
+  };
+
+  // Patch WebSocket to log
+  const _origConnectWS = connectWS;
+  connectWS = function() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    dbgLog("WS connecting to " + proto + "//" + location.host + "/ws");
+    const ws = new WebSocket(proto + "//" + location.host + "/ws");
+    ws.onopen = function() { setWSStatus(true); dbgLog("WS CONNECTED"); };
+    ws.onmessage = function(e) { try { handleEvent(JSON.parse(e.data)); } catch (_) {} };
+    ws.onclose = function() { setWSStatus(false); dbgLog("WS closed - reconnecting in 3s"); setTimeout(connectWS, 3000); };
+    ws.onerror = function() { setWSStatus(false); dbgLog("WS ERROR"); };
+  };
+  connectWS();
+
   // ── Connection status indicator ───────────────────────────────────────
   // Show a small dot so the user can see if the WebSocket is connected.
   const statusDot = document.createElement("div");
