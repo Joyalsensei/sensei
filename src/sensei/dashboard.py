@@ -792,8 +792,16 @@ _PAGE = """<!DOCTYPE html>
   // /api/state (state file + memory DB) every 5 s. In console mode the WS
   // owns the live view — after a quiet spell this just re-applies the same
   // values, harmless.
+  // ── HTTP fallback poll ────────────────────────────────────────────────
+  // Always poll /api/state every 3s.  In console mode the WebSocket is
+  // the fast path, but if the WS fails to connect or drops, the HTTP
+  // poll keeps the page alive.  On the first call, force-fetch regardless
+  // of lastLiveTs so the page shows the real state immediately.
+  let _firstReconcile = true;
   async function reconcile() {
-    if (Date.now() - lastLiveTs < 10000) return;
+    // On the very first call, always fetch (don't skip).
+    if (!_firstReconcile && Date.now() - lastLiveTs < 10000) return;
+    _firstReconcile = false;
     try {
       const r = await fetch("/api/state");
       const data = await r.json();
@@ -804,7 +812,7 @@ _PAGE = """<!DOCTYPE html>
     } catch (e) { /* WS owns the live view; transient errors are fine */ }
   }
   reconcile();
-  setInterval(reconcile, 5000);
+  setInterval(reconcile, 3000);
 
   // ── Connection status indicator ───────────────────────────────────────
   // Show a small dot so the user can see if the WebSocket is connected.
