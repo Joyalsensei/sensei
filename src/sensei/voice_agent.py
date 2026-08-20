@@ -313,13 +313,13 @@ async def entrypoint(ctx: JobContext) -> None:
 
         async def _heartbeat() -> None:
             while True:
-                await asyncio.sleep(_hb_interval)
                 try:
                     from sensei import hud_state as _hud
 
                     _hud.publish_event("state", {"state": _current_state[0]})
                 except Exception:
                     pass
+                await asyncio.sleep(_hb_interval)
 
         _hb_task = asyncio.create_task(_heartbeat())
 
@@ -478,7 +478,11 @@ async def entrypoint(ctx: JobContext) -> None:
                 _mem.mark_nudge_done()
         except Exception:
             pass
-        await session.say(greeting)
+        try:
+            await session.say(greeting)
+            logger.info("Greeting spoken: %s", greeting[:50])
+        except Exception:
+            logger.warning("Greeting failed", exc_info=True)
 
         # ── Stay alive until user disconnects (Ctrl+C) or the HUD's
         #    "end session" button trips stop_event ─────────────────────
