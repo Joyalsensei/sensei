@@ -46,6 +46,18 @@ async def entrypoint(ctx: JobContext) -> None:
     """Called by LiveKit when a new voice session starts."""
 
     logger.info("SENSEI agent joining room %s", ctx.room.name)
+
+    # Clear any stale state file from a previous session so the HUD
+    # doesn't show a wrong state.  Then write "initializing" so the orb
+    # transitions from OFFLINE → BOOTING instead of staying stuck on
+    # OFFLINE while the voice agent connects.
+    try:
+        from sensei import hud_state as _hud_init
+        _hud_init.clear_state()
+        _hud_init.publish_event("state", {"state": "initializing"})
+    except Exception:
+        pass
+
     await ctx.connect(auto_subscribe=AutoSubscribe.AUDIO_ONLY)
 
     # Wait for the first participant to join
@@ -77,9 +89,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
             _hud.publish_event("reasoning", {"text": text})
         except Exception:
-            pass
-
-    # Cross-provider fallback: Groq models — tried only when every Gemini
+            pass    # Cross-provider fallback: Groq models — tried only when every Gemini
     # model is cooling down.  Same API key as the STT; OpenAI-compatible
     # endpoint via livekit-plugins-openai (already installed).  Multiple
     # Groq models = multiple RPM/TPM buckets = more headroom.
@@ -101,7 +111,8 @@ async def entrypoint(ctx: JobContext) -> None:
                     )
                     _extra_engines.append(_engine)
                     logger.info(
-                        "Groq fallback LLM ready -- %s (cross-provider)", _m,
+                        "Groq fallback LLM ready -- %s (cross-provider)",
+                        _m,
                     )
                 except Exception:
                     logger.warning(
@@ -112,6 +123,38 @@ async def entrypoint(ctx: JobContext) -> None:
             logger.warning("livekit-plugins-openai not installed — no Groq fallback")
         except Exception:
             logger.warning("Could not init Groq LLM fallback", exc_info=True)
+
+    # Cross-provider fallback #2: OpenRouter free models — tried after
+    # Groq models.  Same OpenAI-compatible API, different endpoint.
+    # Free models end in :free and cost $0/token; rate-limited to
+    # 20 req/min + 50-1000 req/day (buy $10 credits once for the higher tier).
+    if cfg.openrouter_api_key:
+        try:
+            _or_all = [cfg.openrouter_model, *cfg.openrouter_fallback_models]
+            _or_seen: set[str] = set()
+            for _m in _or_all:
+                _m = _m.strip()
+                if not _m or _m in _or_seen:
+                    continue
+                _or_seen.add(_m)
+                try:
+                    _engine = _openai_plugin.LLM(
+                        model=_m,
+                        api_key=cfg.openrouter_api_key,
+                        base_url="https://openrouter.ai/api/v1",
+                    )
+                    _extra_engines.append(_engine)
+                    logger.info(
+                        "OpenRouter fallback LLM ready -- %s (free cloud)",
+                        _m,
+                    )
+                except Exception:
+                    logger.warning(
+                        "OpenRouter model %s init failed — skipping", _m,
+                        exc_info=True,
+                    )
+        except Exception:
+            logger.warning("Could not init OpenRouter fallback", exc_info=True)
 
     llm_engine = QuotaGuardLLM(
         model=cfg.gemini_model,
@@ -141,7 +184,7 @@ async def entrypoint(ctx: JobContext) -> None:
         await preflight_voice_ladder(tts_engine)
         mcp_toolset = await mcp_task
 
-         # ── Instructions (system prompt) ───────────────────────────────
+        # ── Instructions (system prompt) ───────────────────────────────
         instructions = (
             "You are SENSEI — an AI assistant inspired by FRIDAY from Iron Man. "
             "You are calm, composed, and always one step ahead. "
@@ -265,7 +308,7 @@ async def entrypoint(ctx: JobContext) -> None:
             turn_handling={
                 "endpointing": {
                     "min_delay": float(
-                        os.environ.get("SENSEI_ENDPOINTING_DELAY", "1.0")
+                        os.environ.get("SENSEI_ENDPOINTING_DELAY", "0.6")
                     )
                 }
             },
@@ -289,6 +332,7 @@ async def entrypoint(ctx: JobContext) -> None:
         idle_minutes = float(os.environ.get("SENSEI_SESSION_IDLE_MINUTES", "0") or 0)
         last_activity = time.monotonic()
         idle_task: asyncio.Task | None = None
+        _hb_task: asyncio.Task | None = None
         if idle_minutes > 0:
             async def _idle_watch() -> None:
                 while True:
@@ -321,7 +365,7 @@ async def entrypoint(ctx: JobContext) -> None:
                     pass
                 await asyncio.sleep(_hb_interval)
 
-        _hb_task = asyncio.create_task(_heartbeat())
+        _hb_task = asyncio.create_task(_heartbeat())  # noqa: F841 — used in finally block
 
         # ── Memory: log every turn so future sessions can recall it ────
         try:
@@ -490,7 +534,8 @@ async def entrypoint(ctx: JobContext) -> None:
     finally:
         if idle_task is not None:
             idle_task.cancel()
-        _hb_task.cancel()
+        if _hb_task is not None:
+            _hb_task.cancel()
 
         # Ensure the proactive agent is stopped
         if proactive_agent is not None:

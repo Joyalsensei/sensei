@@ -48,7 +48,7 @@ _DEFAULT_MODELS = ("whisper-large-v3", "whisper-large-v3-turbo")
 # Dedicated worker pool so STT transcription never queues behind the (long,
 # CPU-bound) Pocket/Kokoro TTS generations that share asyncio's default
 # executor on this slow machine.
-_STT_THREAD_POOL_SIZE = 2
+_STT_THREAD_POOL_SIZE = 4
 
 
 class FallbackSTT(lk_stt.STT):
@@ -66,7 +66,7 @@ class FallbackSTT(lk_stt.STT):
         api_key: str,
         base_url: str = "https://api.groq.com/openai/v1",
         models: Sequence[str] = _DEFAULT_MODELS,
-        timeout: float = 30.0,
+        timeout: float = 15.0,
     ) -> None:
         # Lazy import: the openai SDK is only needed when actually transcribing.
         import openai

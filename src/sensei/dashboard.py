@@ -107,7 +107,7 @@ def _facts() -> list[dict[str, Any]]:
     try:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            "SELECT text, category, created_at, times_used FROM facts ORDER BY id DESC"
+            "SELECT text, category, created_at, times_used FROM facts ORDER BY id DESC LIMIT 50"
         ).fetchall()
     finally:
         conn.close()
@@ -397,7 +397,7 @@ _PAGE = """<!DOCTYPE html>
     thinking:     ["THINKING",  "Working on it"],
     speaking:     ["SPEAKING",  "On it, boss"],
     initializing: ["BOOTING",   "Starting up"],
-    ambient:      ["AMBIENT",   "Listening for you, boss — say \"SENSEI\" or tap Caps Lock"],
+    ambient:      ["AMBIENT",   "Listening for you, boss — say \\"SENSEI\\" or tap Caps Lock"],
     quiet:        ["QUIET",     "Microphone off — tap Caps Lock to wake me"],
     offline:      ["OFFLINE",   "SENSEI isn't running — start the console to wake her"],
     error:        ["ERROR",     "Something went wrong"],
@@ -784,23 +784,18 @@ _PAGE = """<!DOCTYPE html>
     ws.onclose = () => { setWSStatus(false); setTimeout(connectWS, 3000); };
     ws.onerror = () => { setWSStatus(false); };
   }
-  connectWS();
 
-  // ── Slow fallback (standalone HUDs) ────────────────────────────────────
-  // A standalone HUD watching a *separate* agent process gets no live events
-  // over the WS (those only flow in-process), so the page reconciles from
-  // /api/state (state file + memory DB) every 5 s. In console mode the WS
-  // owns the live view — after a quiet spell this just re-applies the same
-  // values, harmless.
   // ── HTTP fallback poll ────────────────────────────────────────────────
   // Always poll /api/state every 3s.  In console mode the WebSocket is
   // the fast path, but if the WS fails to connect or drops, the HTTP
   // poll keeps the page alive.  On the first call, force-fetch regardless
   // of lastLiveTs so the page shows the real state immediately.
+  // Always poll when state is OFFLINE — the snapshot might arrive before
+  // the voice agent has written the state file, so we need to keep
+  // checking until a real state appears.
   let _firstReconcile = true;
   async function reconcile() {
-    // On the very first call, always fetch (don't skip).
-    if (!_firstReconcile && Date.now() - lastLiveTs < 10000) return;
+    if (!_firstReconcile && baseState !== "offline" && Date.now() - lastLiveTs < 10000) return;
     _firstReconcile = false;
     try {
       const r = await fetch("/api/state?_=" + Date.now());
@@ -813,52 +808,10 @@ _PAGE = """<!DOCTYPE html>
   }
   reconcile();
   setInterval(reconcile, 3000);
-
-  // ── Debug overlay (temporary) ──────────────────────────────────────────
-  const dbg = document.createElement("div");
-  dbg.style.cssText = "position:fixed;bottom:0;left:0;right:0;background:rgba(0,0,0,.88);color:#0f0;font:11px monospace;padding:8px 12px;z-index:9999;max-height:140px;overflow:auto;white-space:pre-wrap";
-  document.body.appendChild(dbg);
-  let _dbgLines = [];
-  function dbgLog(msg) {
-    _dbgLines.push(new Date().toLocaleTimeString() + " " + msg);
-    if (_dbgLines.length > 20) _dbgLines.shift();
-    dbg.textContent = _dbgLines.join("\n");
-  }
-  dbgLog("JS loaded OK");
-  dbgLog("lastLiveTs=" + lastLiveTs + "  last=" + (last ? "set" : "null"));
-
-  // Patch reconcile to log
-  const _origReconcile = reconcile;
-  reconcile = async function() {
-    dbgLog("reconcile() called  lastLiveTs=" + (Date.now() - lastLiveTs) + "ms ago");
-    try {
-      const r = await fetch("/api/state?_=" + Date.now());
-      const data = await r.json();
-      dbgLog("poll OK  state=" + data.agent_state + "  cpu=" + (data.system.cpu_percent || "?") + "%");
-      last = data;
-      setState(data.agent_state);
-      sysEl.innerHTML = chipsHTML(data.system);
-      if (revealed) renderPrivate();
-    } catch (e) {
-      dbgLog("poll FAILED: " + e.message);
-    }
-  };
-
-  // Patch WebSocket to log
-  const _origConnectWS = connectWS;
-  connectWS = function() {
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    dbgLog("WS connecting to " + proto + "//" + location.host + "/ws");
-    const ws = new WebSocket(proto + "//" + location.host + "/ws?_=" + Date.now());
-    ws.onopen = function() { setWSStatus(true); dbgLog("WS CONNECTED"); };
-    ws.onmessage = function(e) { try { handleEvent(JSON.parse(e.data)); } catch (_) {} };
-    ws.onclose = function() { setWSStatus(false); dbgLog("WS closed - reconnecting in 3s"); setTimeout(connectWS, 3000); };
-    ws.onerror = function() { setWSStatus(false); dbgLog("WS ERROR"); };
-  };
   connectWS();
 
   // ── Connection status indicator ───────────────────────────────────────
-  // Show a small dot so the user can see if the WebSocket is connected.
+  // Small dot (top-right corner) shows WebSocket connection health.
   const statusDot = document.createElement("div");
   statusDot.style.cssText = "position:fixed;top:12px;right:12px;width:10px;height:10px;border-radius:50%;background:#ef4444;z-index:999;transition:background .3s";
   statusDot.title = "WebSocket: disconnected";
@@ -965,8 +918,21 @@ def _open_browser(host: str, port: int) -> None:
         pass
 
 
-def _open_browser_later(host: str, port: int, delay: float = 1.5) -> None:
-    time.sleep(delay)
+def _open_browser_when_ready(host: str, port: int, timeout: float = 10.0) -> None:
+    """Open the browser only once uvicorn is actually accepting connections.
+
+    Polls with a short sleep instead of a fixed delay so the tab opens as
+    soon as the server is ready — not after an arbitrary wait that may be
+    too short on slow Windows machines or too long on fast ones.
+    """
+    import urllib.request
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            urllib.request.urlopen(f"http://{host}:{port}/api/state", timeout=1)
+            break  # server responded — open now
+        except Exception:
+            time.sleep(0.2)
     _open_browser(host, port)
 
 
@@ -983,6 +949,15 @@ def start_in_thread(
     a fresh HUD is started. Only when the port is genuinely occupied by
     another *live* process does it fall back to opening the existing page.
     """
+    # Clear any stale state file left by a previous session that didn't
+    # clean up properly (e.g. killed with taskkill).  Without this, the
+    # HUD shows OFFLINE with a 120 s stale timestamp instead of the
+    # live state that the voice agent is about to publish.
+    try:
+        hud_state.clear_state()
+    except Exception:
+        pass
+
     if not _port_free(host, port):
         # Port occupied — try to kill the stale process first
         if _kill_stale_hud(host, port):
@@ -1000,7 +975,7 @@ def start_in_thread(
     threading.Thread(target=server.run, daemon=True, name="sensei-hud").start()
     if open_browser:
         threading.Thread(
-            target=_open_browser_later,
+            target=_open_browser_when_ready,
             args=(host, port),
             daemon=True,
             name="sensei-hud-browser",
@@ -1032,6 +1007,17 @@ def main() -> None:
     # launched headless via pythonw.exe (the Windows autostart), so guard it.
     if sys.stdout is not None:
         print(f"SENSEI dashboard: http://{args.host}:{args.port}")
+
+    # Open the browser once the server is accepting connections.
+    # _open_browser_when_ready polls /api/state so the tab opens as soon as
+    # uvicorn is live — not after an arbitrary delay.
+    threading.Thread(
+        target=_open_browser_when_ready,
+        args=(args.host, args.port),
+        daemon=True,
+        name="sensei-hud-browser",
+    ).start()
+
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 
