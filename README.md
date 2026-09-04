@@ -10,7 +10,7 @@ SENSEI is a real-time voice assistant that runs on your local machine. Speak nat
 
 - **🎤 Real-time voice conversation** — mic in, voice out, sub-second latency
 - **🧠 LLM-powered reasoning** — Gemini (gemini-3.6-flash) with automatic fallback rotation across a 6-model chain + **Groq Llama** as a cross-provider fallback when Gemini quota runs out; reasons silently before answering (native thinking, never spoken), and the HUD can stream that reasoning live via an opt-in "Show reasoning" panel
-- **🔧 Tool calling** — SENSEI can run 55 tools (weather, news, stocks & market summaries, GitHub, browser tabs, system control, reminders, memory, session control, and more)
+- **🔧 Tool calling** — SENSEI can run 56 tools (weather, news, stocks & market summaries, GitHub, Google Calendar, browser tabs, system control, reminders, memory, session control, and more)
 - **🗣️ Never silent TTS** — a 4-tier voice ladder (EdgeTTS → ElevenLabs → Kokoro → SAPI5) falls back automatically; optionally driven by a local neural voice, **jane**, via PocketTTS
 - **👂 Deaf-proof STT** — Groq Whisper rotates between whisper-large-v3 and whisper-large-v3-turbo when one hits its rate limit
 - **🎯 Interruption support** — speak while SENSEI is talking to cut in
@@ -49,6 +49,33 @@ cp .env.example .env
 | Gemini (`GEMINI_API_KEY`) | LLM reasoning (primary) | [aistudio.google.com](https://aistudio.google.com) |
 | Groq (`GROQ_API_KEY`) | Speech-to-Text (Whisper) + LLM fallback (Llama) | [groq.com](https://groq.com) |
 | ElevenLabs | Premium TTS tier (optional — skipped if empty) | [elevenlabs.io](https://elevenlabs.io) |
+
+### Google Calendar (optional)
+
+SENSEI can read and create Google Calendar events — and once connected, the
+standby speaks upcoming events aloud ("your meeting starts in 10 minutes").
+Setup is one browser sign-in:
+
+1. **Create an OAuth client** in the [Google Cloud Console](https://console.cloud.google.com):
+   - Enable the **Google Calendar API** for your project.
+   - **APIs & Services → Credentials → Create Credentials → OAuth client ID.**
+   - Application type: **Desktop app**. Download the JSON and save it as
+     `credentials.json` in the project root.
+2. **Sign in once:**
+
+   ```bash
+   uv run sensei-agent calendar-auth
+   ```
+
+   Your browser opens to Google's consent page; approve it and the refresh
+   token is saved next to your reminders/memory files — SENSEI re-authorizes
+   silently forever after that.
+
+Alternatively, set `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` in `.env`
+(no file needed) or point `SENSEI_CALENDAR_CREDENTIALS` at a different
+`credentials.json` path. Until this is set up, calendar tools reply with a
+friendly "calendar isn't connected" line and the standby stays quiet about
+upcoming events.
 
 ### Run
 
@@ -100,7 +127,7 @@ Mic → LiveKit (WebRTC) → Silero VAD → Groq Whisper STT → LLM chain → T
                           ┌──────────────────────────────────────────────────────────────┘
                           │
                     FastMCP Server
-                 (55 tools, in-process)
+                 (56 tools, in-process)
 ```
 
 - **STT:** Groq Whisper with model rotation (`stt_guard.py`) — rotates on 429
@@ -129,7 +156,8 @@ sensei/
 │   ├── reminder_store.py # Persistent JSON reminder store
 │   ├── standby.py        # Background standby: modes + wake word + Caps Lock (FRIDAY 1+2)
 │   ├── wake_word.py      # openWakeWord "SENSEI" listener (local, free)
-│   └── tools/            # Tool modules (web, weather, finance, desktop, …)
+│   ├── calendar_client.py# Google Calendar OAuth client (one-time auth + token store)
+│   └── tools/            # Tool modules (web, weather, finance, calendar, desktop, …)
 ├── pyproject.toml        # Project config & dependencies
 └── SENSEI_Master_Document.md  # Full architecture & roadmap
 ```

@@ -5,6 +5,60 @@
 
 ---
 
+## Google Calendar sync — OAuth client + read/create tools + ambient "up next" nudges (September 4, 2026)
+
+> The "real calendar sync" item left open since the Phase 5 breadth round: SENSEI
+> can now read and create Google Calendar events, and — when connected — the
+> standby speaks upcoming events in ambient mode just like the other nudges.
+
+### What was built
+- **NEW `calendar_client.py`** — Google "installed app" OAuth:
+  - `sensei-agent calendar-auth` (also `python -m sensei calendar-auth`)
+    starts a loopback server, opens the browser once, and saves the refresh
+    token to `Documents/sensei_notes/calendar_token.json` (next to the
+    reminders/memory files, outside the repo). After that SENSEI silently
+    refreshes forever — no re-consent.
+  - Credentials: Google's `credentials.json` (Desktop app client) in the
+    project root (or `SENSEI_CALENDAR_CREDENTIALS`), or
+    `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` env vars. Scope is
+    `calendar.events` (read + create, no calendar management).
+  - Import-safe without network: the Google libs load lazily,
+    `get_service()` returns None when not configured/authorized, and a
+    revoked/expired refresh token degrades to "re-run calendar-auth"
+    instead of crashing mid-turn.
+- **NEW `tools/calendar.py`** — `get_upcoming_events(days, limit)` (speakable
+  "Friday, 9:30 AM — Project review (1 hour, Room 2)" lines, all-day aware)
+  + `create_calendar_event(summary, start, end, location, description)`
+  with friendly not-connected / parse-error messages. 55 → **56 tools**.
+- **`ambient_nudges.py`** — `upcoming_events()` (events starting within
+  `SENSEI_AMBIENT_CALENDAR_WINDOW_MIN`, default 30 min; all-day skipped;
+  per-event announced-state so a delivered nudge never repeats) +
+  `mark_calendar_announced()`. `SENSEI_AMBIENT_CALENDAR=0` disables.
+- **`standby.py`** — `_announce_ambient_nudges()` now speaks calendar
+  events too (daylight hours, one per cycle, marked announced ONLY after
+  `_speak_ambient()` succeeds — a failed TTS never loses a nudge).
+- **Deps** — `google-auth-oauthlib>=1.4.1`, `google-api-python-client>=2.200.0`
+  (uv add OK).
+
+### Verified
+- py_compile clean on all touched modules (calendar_client, tools/calendar,
+  ambient_nudges, standby, __main__, tools/__init__).
+- `sensei-agent calendar-auth` routes through both `run_agent` and the
+  argparse dispatcher; `status()` reports not-configured → credentials-found
+  → connected states correctly (no token on this machine yet).
+- Nudge logic unit-checked via patched service: window filtering, all-day
+  skip, announced-state de-dup, and mark-after-delivery ordering.
+
+### Next / notes
+- **User live test pending:** `uv run sensei-agent calendar-auth` (needs a
+  Google OAuth client — Desktop app — in the Cloud Console), then ask
+  "what's on my calendar?" and set a meeting in ~10 min to hear the ambient
+  nudge from standby.
+- Open items unchanged: wake-model training itself, adopting standby at
+  login, ambient voice live test.
+
+---
+
 ## Ambient watchlist + memory-review nudges — proactive voice finished (September 4, 2026)
 
 > The last gap in the ambient-voice row of the roadmap: SENSEI in standby now

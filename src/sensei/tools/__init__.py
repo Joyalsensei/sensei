@@ -11,6 +11,7 @@ Add new tool modules here as you build them — exactly like FRIDAY's pattern::
 
 from sensei.tools import (
     breadth,
+    calendar,
     desktop,
     finance,
     memory,
@@ -27,6 +28,7 @@ from sensei.tools import (
 def register_all_tools(mcp):
     """Register all tool modules onto the MCP server instance."""
     breadth.register(mcp)
+    calendar.register(mcp)
     desktop.register(mcp)
     finance.register(mcp)
     memory.register(mcp)

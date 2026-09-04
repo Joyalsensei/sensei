@@ -425,7 +425,8 @@ class Standby:
                 pass
 
     def _announce_ambient_nudges(self) -> None:
-        """Watchlist moves + memory review — daylight hours only (no 2 AM nagging)."""
+        """Watchlist moves + memory review + upcoming calendar events — daylight
+        hours only (no 2 AM nagging)."""
         try:
             from datetime import datetime
 
@@ -451,6 +452,17 @@ class Standby:
                 ambient_nudges.mark_memory_review_done()
         except Exception:
             logger.debug("Memory-review nudge unavailable", exc_info=True)
+        try:
+            from sensei import ambient_nudges
+
+            for candidate in ambient_nudges.upcoming_events():
+                spoken = f"Boss, {candidate['text']}"
+                if self._speak_ambient(spoken, alert_text=candidate["text"]):
+                    # Delivered — never repeat it (same rule as the others).
+                    ambient_nudges.mark_calendar_announced(candidate["id"], candidate["start_iso"])
+                    break  # one nudge per cycle — the rest wait for the next check
+        except Exception:
+            logger.debug("Calendar nudge unavailable", exc_info=True)
 
     # ── Caps Lock LED (Windows): light on = she's listening ────────────
 

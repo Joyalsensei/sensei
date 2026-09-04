@@ -92,6 +92,16 @@ def run_agent() -> None:
         sys.argv = [sys.argv[0], *args[1:]]
         sys.exit(standby_main())
 
+    if args and args[0] == "calendar-auth":
+        from sensei import calendar_client
+
+        print(calendar_client.status())
+        try:
+            print(calendar_client.authorize())
+        except RuntimeError as exc:
+            print(f"Calendar auth failed: {exc}")
+        sys.exit(0)
+
     # One-command start: `sensei-agent console` boots SENSEI AND her HUD
     # together — the HUD runs as a background thread in this same process and
     # the browser opens to it automatically, so she's already talking when
@@ -135,6 +145,7 @@ def main() -> None:
     _standby.add_argument("--no-hud", action="store_true", help="do not host the HUD (testing)")
     _auto = sub.add_parser("hud-autostart", help="Enable/disable the standby Windows autostart")
     _auto.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
+    sub.add_parser("calendar-auth", help="One-time Google Calendar OAuth sign-in")
 
     args = parser.parse_args()
 
@@ -168,6 +179,14 @@ def main() -> None:
         from sensei.autostart import enable, disable, status
 
         print({"on": enable, "off": disable, "status": status}[args.action]())
+    elif args.command == "calendar-auth":
+        from sensei import calendar_client
+
+        print(calendar_client.status())
+        try:
+            print(calendar_client.authorize())
+        except RuntimeError as exc:
+            print(f"Calendar auth failed: {exc}")
 
 
 if __name__ == "__main__":

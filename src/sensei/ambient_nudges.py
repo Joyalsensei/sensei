@@ -191,3 +191,111 @@ def mark_memory_review_done() -> None:
         mark_ambient_nudge_done()
     except Exception:
         pass
+
+
+# ── Upcoming calendar events ────────────────────────────────────────────────
+
+
+def _calendar_window_minutes() -> int:
+    try:
+        return max(1, int(os.environ.get("SENSEI_AMBIENT_CALENDAR_WINDOW_MIN", "30") or 30))
+    except ValueError:
+        return 30
+
+
+def upcoming_events() -> list[dict]:
+    """Events starting within the nudge window that we haven't announced yet.
+
+    Returns one dict per candidate: ``{'id', 'start_iso', 'text'}`` with the
+    earliest event first. Empty when nudges are disabled or the calendar
+    isn't connected (no setup nagging from standby). All-day events have no
+    clock time to nudge around — skipped.
+
+    The caller speaks the candidates one at a time and calls
+    ``mark_calendar_announced()`` ONLY after a successful delivery, so a
+    failed TTS never loses a nudge and a delivered nudge never repeats.
+
+    Env:
+        SENSEI_AMBIENT_CALENDAR=1          # 0 disables the nudge
+        SENSEI_AMBIENT_CALENDAR_WINDOW_MIN=30  # nudge events starting within
+    """
+    if os.environ.get("SENSEI_AMBIENT_CALENDAR", "1").strip() == "0":
+        return []
+    from sensei import calendar_client
+
+    service = calendar_client.get_service()
+    if service is None:
+        return []
+    window = _calendar_window_minutes()
+    try:
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        items = (
+            service.events()
+            .list(
+                calendarId="primary",
+                timeMin=now.isoformat(),
+                timeMax=(now + timedelta(minutes=window)).isoformat(),
+                singleEvents=True,
+                orderBy="startTime",
+                maxResults=10,
+            )
+            .execute()
+            .get("items", [])
+        )
+    except Exception as exc:
+        logger.debug("Calendar nudge unavailable: %s", exc)
+        return []
+    if not items:
+        return []
+
+    state = _load_state()
+    announced = state.setdefault("calendar", {})
+    now_local = datetime.now().astimezone()
+    # Prune keys from long ago so the state file never grows unbounded.
+    for key in list(announced):
+        try:
+            start = datetime.fromisoformat(key.split(":", 1)[1].replace("Z", "+00:00"))
+            if start.replace(tzinfo=start.tzinfo or now_local.tzinfo) < now_local - timedelta(hours=12):
+                del announced[key]
+        except (ValueError, IndexError, TypeError):
+            del announced[key]
+
+    candidates: list[dict] = []
+    for ev in items:
+        start = ev.get("start") or {}
+        start_iso = start.get("dateTime")
+        if not start_iso:
+            continue  # all-day — no clock time to nudge
+        try:
+            start_dt = datetime.fromisoformat(start_iso.replace("Z", "+00:00"))
+            if start_dt.tzinfo is None:
+                start_dt = start_dt.astimezone()
+            else:
+                start_dt = start_dt.astimezone()
+        except (ValueError, TypeError):
+            continue
+        minutes = int((start_dt - now_local).total_seconds() // 60)
+        if minutes < 0 or minutes > window:
+            continue
+        event_id = ev.get("id") or ""
+        key = f"{event_id}:{start_iso}"
+        if key in announced:
+            continue
+        summary = (ev.get("summary") or "Untitled event").strip()
+        if minutes <= 1:
+            text = f"{summary} is starting now."
+        else:
+            unit = "minute" if minutes == 1 else "minutes"
+            text = f"{summary} starts in {minutes} {unit}."
+        candidates.append({"id": event_id, "start_iso": start_iso, "text": text})
+    candidates.sort(key=lambda c: c["start_iso"])
+    return candidates
+
+
+def mark_calendar_announced(event_id: str, start_iso: str) -> None:
+    """Record a delivered calendar nudge so it never repeats."""
+    state = _load_state()
+    state.setdefault("calendar", {})[f"{event_id}:{start_iso}"] = True
+    _save_state(state)
