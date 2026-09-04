@@ -112,7 +112,8 @@ def register(mcp):
                     continue
                 meta = result[0].get("meta", {})
                 price = meta.get("regularMarketPrice")
-                prev = meta.get("previousClose", 0)
+                # range=1d responses carry only ``chartPreviousClose``.
+                prev = meta.get("previousClose") or meta.get("chartPreviousClose") or 0
                 name = (meta.get("shortName") or sym)[:22]
                 out.append(f"{name}: {price} {_pct(price, prev)}")
             except Exception as exc:

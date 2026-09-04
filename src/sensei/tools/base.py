@@ -17,7 +17,14 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _CTX = ssl.create_default_context()
-_HEADERS = {"User-Agent": "sensei-agent/1.0"}
+# Browser-like UA: some free APIs (notably Yahoo Finance) silently reject
+# bare custom agents like "sensei-agent/1.0".
+_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    )
+}
 _TIMEOUT = 10
 
 # Cache for IP-based location so we don't hammer the geo API

@@ -5,6 +5,62 @@
 
 ---
 
+## Ambient watchlist + memory-review nudges — proactive voice finished (September 4, 2026)
+
+> The last gap in the ambient-voice row of the roadmap: SENSEI in standby now
+> also speaks up about the stock watchlist and her own memory, not just due
+> reminders. Yahoo's silent API drift broke this mid-build — caught live.
+
+### What was built
+- **NEW `ambient_nudges.py`:**
+  - `watchlist_lines()` — polls the configured tickers
+    (`SENSEI_STOCK_WATCHLIST`, default AAPL/GOOGL/TSLA/MSFT) on the Yahoo
+    chart endpoint and returns one spoken line per symbol with a NEW move
+    past `SENSEI_AMBIENT_WATCHLIST_PCT` (default 2.0%). Persisted
+    `ambient_nudge_state.json` remembers per-day last-announced pct, so
+    restarts never repeat a nudge and a move only re-announces when it runs
+    `1.5` points further (same or flipped sign). Capped at 2 lines/check —
+    never drones. `SENSEI_AMBIENT_WATCHLIST=0` disables.
+  - `memory_review_line()` + `mark_memory_review_done()` — gentle
+    "my memory now holds N things" line when memory grows past the
+    `SENSEI_MEMORY_NUDGE_EVERY` cadence, using its OWN meta counter
+    (`last_ambient_nudge_count`) so a standby nudge never suppresses the
+    in-session greeting nudge and vice versa.
+- **`memory_store.py`:** `ambient_nudge_due()` / `mark_ambient_nudge_done()`
+  — separate counter from the greeting's `nudge_due`.
+- **`standby.py`:** `_announce_ambient_nudges()` on the announcer's slow
+  clock (5 min) — watchlist first (break after one spoken line), then memory
+  review; daylight hours only (07:00–22:59, no 2 AM nagging); all speech
+  funnels through the existing `_speak_ambient()` (cooldown, mic handoff,
+  HUD alert line, ambient-only).
+- **Yahoo API drift fix (real bug, found live):** Yahoo's `range=1d` chart
+  responses now OMIT `previousClose` — only `chartPreviousClose` is sent, so
+  `_quote()` returned None for every ticker and the nudges could never fire.
+  Both `ambient_nudges._quote()` and `tools/breadth.py`'s watchlist tool now
+  fall back to `chartPreviousClose`. Also: Yahoo silently rejects the bare
+  `sensei-agent/1.0` User-Agent (intermittent, no error body), so
+  `tools/base.py` now sends a browser-like Chrome UA for all free-API
+  fetches. `_pct()` was already guarded against a 0 prev close.
+
+### Verified
+- py_compile clean on all touched modules.
+- **Watchlist LIVE (real Yahoo data):** with a 0.5% threshold, run 1 spoke
+  "Apple Inc. is down 1.7 percent today" + "NVIDIA Corporation is up 2.6
+  percent today" and persisted state; run 2 returned [] (no repeat). Default
+  2% threshold correctly stays silent on quiet days.
+- Memory review: real DB correctly silent at 3 facts (min threshold 10);
+  firing path verified with a patched store (40 facts, last nudge 10 → line
+  spoken; marker set after delivery).
+- Breadth watchlist tool now returns real prices WITH change % (Apple
+  322.84 vs prev 328.21, NVDA 233.81 vs 228.45).
+
+### Next / notes
+- Open: real calendar sync (OAuth), wake-model training, adopting standby at
+  login, and the user's live test of the ambient voice (reminder + watchlist
+  nudge while standing by).
+
+---
+
 ## Follow-up round — small-fix batch, wake helper, breadth tools, ambient voice (September 4, 2026)
 
 ### 1. Small-fix batch (6 breakage-table follow-ups) — commit 8174941

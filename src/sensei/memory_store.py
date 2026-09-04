@@ -381,6 +381,31 @@ def mark_nudge_done() -> None:
     _set_meta("last_nudge_count", str(count_facts()))
 
 
+def ambient_nudge_due(threshold: int) -> bool:
+    """True when memory has grown by ``threshold`` since the last AMBIENT nudge.
+
+    Separate from ``nudge_due`` (the in-session greeting) — this one drives
+    the standby's proactive voice, so a memory reminder spoken in standby
+    never suppresses the greeting's own nudge and vice versa.
+    """
+    if threshold <= 0:
+        return False
+    try:
+        count = count_facts()
+        if count < threshold:
+            return False
+        raw = _get_meta("last_ambient_nudge_count")
+        last = int(raw) if raw else 0
+        return (count - last) >= threshold
+    except Exception:
+        return False
+
+
+def mark_ambient_nudge_done() -> None:
+    """Record the fact count after an ambient memory nudge was delivered."""
+    _set_meta("last_ambient_nudge_count", str(count_facts()))
+
+
 # ── Compaction ───────────────────────────────────────────────────────────────
 
 # SQLite never returns freed pages to the file on its own, so a long-lived
