@@ -367,6 +367,7 @@ async def entrypoint(ctx: JobContext) -> None:
         last_activity = time.monotonic()
         idle_task: asyncio.Task | None = None
         _hb_task: asyncio.Task | None = None
+        _ram_task: asyncio.Task | None = None
         if idle_minutes > 0:
             async def _idle_watch() -> None:
                 while True:
@@ -400,6 +401,50 @@ async def entrypoint(ctx: JobContext) -> None:
                 await asyncio.sleep(_hb_interval)
 
         _hb_task = asyncio.create_task(_heartbeat())  # noqa: F841 — used in finally block
+
+        # ── RAM pressure watch (4 GB laptop): warn, don't crash ─────────
+        # torch / Pocket / Chrome on 4 GB is how os error 1455 "paging file
+        # too small" happens. When free RAM drops under the floor, publish a
+        # HUD alert once per episode (amber line on the page) and log it;
+        # clears when headroom returns.
+        _low_ram_live = [False]
+
+        async def _ram_watch() -> None:
+            try:
+                import psutil
+            except Exception:
+                return
+            while True:
+                await asyncio.sleep(20)
+                try:
+                    free_mb = psutil.virtual_memory().available / (1024 * 1024)
+                except Exception:
+                    continue
+                if free_mb < 350 and not _low_ram_live[0]:
+                    _low_ram_live[0] = True
+                    logger.warning(
+                        "Low RAM: only %.0f MB free — close heavy apps so "
+                        "SENSEI doesn't crash",
+                        free_mb,
+                    )
+                    try:
+                        from sensei import hud_state as _hud
+
+                        _hud.publish_event(
+                            "alert",
+                            {
+                                "text": (
+                                    f"Low memory - only {int(free_mb)} MB free. "
+                                    "Close a few apps so I don't crash, boss."
+                                )
+                            },
+                        )
+                    except Exception:
+                        pass
+                elif free_mb >= 600:
+                    _low_ram_live[0] = False
+
+        _ram_task = asyncio.create_task(_ram_watch())  # noqa: F841 — cancelled in finally
 
         # ── Voice session-end: "goodbye" / "goodnight" spoken to SENSEI ──
         # Two paths request an end (both land here): the model calls the
@@ -523,6 +568,11 @@ async def entrypoint(ctx: JobContext) -> None:
                     if role == "user":
                         last_activity = time.monotonic()
                     text = (getattr(item, "raw_text_content", None) or "").strip()
+                    if role == "assistant" and text:
+                        # Her own output counts as activity too: the idle
+                        # watchdog must not end a session while she is
+                        # speaking a long reply or the user is reading it.
+                        last_activity = time.monotonic()
                     if role in ("user", "assistant") and text:
                         _mem.log_turn(role, text)
                         # Push the turn to the HUD's WebSocket stream too, so
@@ -578,10 +628,15 @@ async def entrypoint(ctx: JobContext) -> None:
             _tool_names: dict[str, str] = {}
 
             def _on_tool(ev) -> None:
+                nonlocal last_activity
                 try:
                     update = getattr(ev, "update", None)
                     utype = getattr(update, "type", "")
                     if utype == "tool_call_started":
+                        # A tool is running for the user's request — pause the
+                        # idle clock so a long tool call can't end the session
+                        # under her.
+                        last_activity = time.monotonic()
                         fnc = getattr(update, "function_call", None)
                         name = getattr(fnc, "name", "") or "tool"
                         if name:
@@ -590,6 +645,7 @@ async def entrypoint(ctx: JobContext) -> None:
                                 "tool", {"name": name, "status": "started"}
                             )
                     elif utype == "tool_call_ended":
+                        last_activity = time.monotonic()
                         name = _tool_names.pop(getattr(update, "call_id", ""), "")
                         if name:
                             _hud.publish_event(
@@ -696,6 +752,8 @@ async def entrypoint(ctx: JobContext) -> None:
             idle_task.cancel()
         if _hb_task is not None:
             _hb_task.cancel()
+        if _ram_task is not None:
+            _ram_task.cancel()
 
         # Ensure the proactive agent is stopped
         if proactive_agent is not None:

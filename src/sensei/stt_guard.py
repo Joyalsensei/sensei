@@ -19,8 +19,10 @@ segments are cut by VAD, and each one is transcribed here with model rotation.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
+from collections import OrderedDict
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 
@@ -116,6 +118,12 @@ class FallbackSTT(lk_stt.STT):
             )
             self._local_name = ""
         self._local_engine = None  # faster_whisper.WhisperModel — lazy
+        # In-session transcript cache (sha1 of the wav bytes → text). Repeats
+        # of the same phrase within a session skip Groq entirely — a free
+        # "repeat listener" that saves quota on words SENSEI says back or the
+        # user repeats. LRU, hard-capped.
+        self._cache: OrderedDict[str, str] = OrderedDict()
+        self._cache_max = 128
         logger.info(
             "FallbackSTT active — Groq Whisper model chain: %s%s",
             ", ".join(self._models),
@@ -133,6 +141,15 @@ class FallbackSTT(lk_stt.STT):
     def local_model(self) -> str:
         """The configured local faster-whisper model ("" = disabled)."""
         return self._local_name
+
+    def _cache_put(self, key: str | None, text: str) -> None:
+        """Store a transcript under its audio hash (LRU, capped)."""
+        if not key or not text:
+            return
+        self._cache[key] = text
+        self._cache.move_to_end(key)
+        while len(self._cache) > self._cache_max:
+            self._cache.popitem(last=False)
 
     def _local_enabled(self) -> bool:
         """True when the local tier is configured AND there is RAM to spare.
@@ -254,6 +271,25 @@ class FallbackSTT(lk_stt.STT):
         lang = str(language) if is_given(language) else None
         loop = asyncio.get_running_loop()
         last_exc: BaseException | None = None
+
+        # Cache hit: the exact same audio bytes were transcribed earlier this
+        # session — return the transcript without spending any Groq quota.
+        cache_key: str | None = None
+        try:
+            cache_key = hashlib.sha1(buffer.to_wav_bytes()).hexdigest()
+            cached = self._cache.get(cache_key)
+            if cached:
+                self._cache.move_to_end(cache_key)
+                logger.debug("STT cache hit — %r", cached[:60])
+                return lk_stt.SpeechEvent(
+                    type=lk_stt.SpeechEventType.FINAL_TRANSCRIPT,
+                    alternatives=[
+                        lk_stt.SpeechData(text=cached, language=lang or "en"),
+                    ],
+                )
+        except Exception:
+            cache_key = None  # buffer/audio issue — just transcribe normally
+
         attempts = 0
         while attempts < len(self._models):
             idx = self._pick_available()
@@ -270,6 +306,7 @@ class FallbackSTT(lk_stt.STT):
                     buffer,
                     lang,
                 )
+                self._cache_put(cache_key, text)
                 return lk_stt.SpeechEvent(
                     type=lk_stt.SpeechEventType.FINAL_TRANSCRIPT,
                     alternatives=[
@@ -303,6 +340,7 @@ class FallbackSTT(lk_stt.STT):
                     logger.info(
                         "Local faster-whisper STT used — all Groq models unavailable"
                     )
+                    self._cache_put(cache_key, text)
                     return lk_stt.SpeechEvent(
                         type=lk_stt.SpeechEventType.FINAL_TRANSCRIPT,
                         alternatives=[

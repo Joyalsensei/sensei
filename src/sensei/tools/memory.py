@@ -111,3 +111,22 @@ def register(mcp):
             )
         except Exception as exc:
             return f"Could not clear memory: {exc}"
+
+    @mcp.tool()
+    def compact_memory() -> str:
+        """Shrink SENSEI's memory database file back to its real size.
+
+        The store auto-compacts in the background once it passes ~4 MB, but
+        call this when the user asks to tidy memory or the DB feels large.
+        Harmless — nothing is deleted, only freed pages are reclaimed.
+        """
+        try:
+            from sensei.memory_store import compact_memory as _compact
+            result = _compact()
+            freed_mb = result.get("freed", 0) / 1e6
+            return (
+                f"Memory database compacted — freed {freed_mb:.1f} MB "
+                f"(now {result.get('after', 0) / 1e6:.1f} MB)."
+            )
+        except Exception as exc:
+            return f"Could not compact memory: {exc}"

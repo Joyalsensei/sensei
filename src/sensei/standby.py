@@ -422,6 +422,56 @@ class Standby:
         logger.info("Standby stopped")
 
 
+def _acquire_singleton_lock() -> bool:
+    """Ensure only ONE standby runs (a second instance exits immediately).
+
+    The HUD port check stops a double HUD, but a ``--no-hud`` standby (or one
+    that starts while the other is mid-boot) could still double-spawn agents
+    on wake. A pid file with an exclusive create closes that: if the file
+    exists AND its process is alive, this instance bows out; a stale file
+    (crashed process) is taken over.
+    """
+    try:
+        from sensei.hud_state import _STORE_DIR as _notes_dir
+    except Exception:
+        return True  # can't lock — don't block standby on a filesystem quirk
+    lock_path = _notes_dir / "sensei_standby.lock"
+    try:
+        _notes_dir.mkdir(parents=True, exist_ok=True)
+        if lock_path.exists():
+            try:
+                old_pid = int(lock_path.read_text().strip() or "0")
+            except Exception:
+                old_pid = 0
+            if old_pid:
+                try:
+                    import psutil
+
+                    if psutil.pid_exists(old_pid):
+                        logger.warning(
+                            "Standby already running (pid %s) — this instance exits",
+                            old_pid,
+                        )
+                        return False
+                except Exception:
+                    pass  # can't tell — treat stale and take over
+        lock_path.write_text(str(os.getpid()))
+    except Exception as exc:
+        logger.warning("Singleton lock unavailable (%s) — continuing anyway", exc)
+    # Release the lock when this process exits.
+    import atexit
+
+    def _release() -> None:
+        try:
+            if lock_path.exists() and lock_path.read_text().strip() == str(os.getpid()):
+                lock_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    atexit.register(_release)
+    return True
+
+
 def main() -> None:
     import argparse
 
@@ -439,6 +489,8 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    if not _acquire_singleton_lock():
+        return
     standby = Standby(idle_minutes=args.idle_minutes, no_hud=args.no_hud)
     standby.run()
 

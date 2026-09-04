@@ -379,3 +379,60 @@ def nudge_due(threshold: int) -> bool:
 def mark_nudge_done() -> None:
     """Record the current fact count so the next nudge waits another threshold."""
     _set_meta("last_nudge_count", str(count_facts()))
+
+
+# ── Compaction ───────────────────────────────────────────────────────────────
+
+# SQLite never returns freed pages to the file on its own, so a long-lived
+# conversation log keeps growing even after deletes. Auto-VACUUM once the DB
+# passes this size, at most once per day, in the background.
+_COMPACT_THRESHOLD_BYTES = 4 * 1024 * 1024
+
+
+def compact_memory() -> dict[str, int]:
+    """VACUUM the store and report bytes freed."""
+    before = _DB_PATH.stat().st_size if _DB_PATH.exists() else 0
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("VACUUM")
+            # Record the date on the SAME connection — _set_meta would try to
+            # re-acquire the (non-reentrant) module lock we already hold.
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('last_compact_date', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (datetime.now().strftime("%Y-%m-%d"),),
+            )
+            conn.commit()
+        except sqlite3.OperationalError:
+            logger.debug("Compact skipped — DB busy", exc_info=True)
+            return {"before": before, "after": before, "freed": 0}
+        finally:
+            conn.close()
+    after = _DB_PATH.stat().st_size if _DB_PATH.exists() else 0
+    freed = max(0, before - after)
+    if freed:
+        logger.info("Memory DB compacted — freed %.1f MB", freed / 1e6)
+    return {"before": before, "after": after, "freed": freed}
+
+
+def _auto_compact_once() -> None:
+    """Background compaction at import: only when big AND not done today.
+
+    Runs on a daemon thread so module import never blocks on a VACUUM; every
+    failure path just skips (the DB itself is never at risk).
+    """
+    try:
+        if not _DB_PATH.exists() or _DB_PATH.stat().st_size < _COMPACT_THRESHOLD_BYTES:
+            return
+        if _get_meta("last_compact_date") == datetime.now().strftime("%Y-%m-%d"):
+            return
+        compact_memory()
+    except Exception:
+        logger.debug("Auto-compact check skipped", exc_info=True)
+
+
+threading.Thread(
+    target=_auto_compact_once, daemon=True, name="sensei-db-compact"
+).start()

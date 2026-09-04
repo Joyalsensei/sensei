@@ -124,6 +124,21 @@ def _agent_state() -> str:
     return state if state in ("idle", "listening", "thinking", "speaking", "initializing", "ambient", "quiet") else "offline"
 
 
+def _wake_model_present() -> bool:
+    """True when a trained wake-word model file exists (wake-by-name on).
+
+    Resolves SENSEI_WAKE_MODEL (env) or the default models/sensei.onnx next
+    to the project. Deliberately env/file-based — importing ``cfg`` here
+    would force LiveKit credentials even for the standalone offline HUD.
+    """
+    import os
+
+    raw = os.environ.get("SENSEI_WAKE_MODEL", "").strip()
+    if raw:
+        return Path(raw).exists()
+    return (Path(__file__).resolve().parent.parent.parent / "models" / "sensei.onnx").exists()
+
+
 def _system_stats() -> dict[str, Any]:
     vm = psutil.virtual_memory()
     disk = psutil.disk_usage(str(Path.home().drive + "\\") if Path.home().drive else "/")
@@ -151,6 +166,7 @@ def api_state() -> dict[str, Any]:
         "system": _system_stats(),
         "conversation": _recent_conversation(),
         "facts": _facts(),
+        "wake_word": _wake_model_present(),
     }
 
 
@@ -346,6 +362,9 @@ _PAGE = """<!DOCTYPE html>
                    color: var(--thinking); margin-bottom: 3px; }
   .thought.live { border-color: var(--init); animation: thinkPulse 1.2s ease-in-out infinite; }
   @keyframes thinkPulse { 0%, 100% { border-color: var(--init); } 50% { border-color: var(--thinking); } }
+  #alertBanner { margin-top: 12px; max-width: 420px; padding: 8px 14px; font-size: 12px;
+    color: #f0b45c; background: rgba(240,180,92,.08); border: 1px solid rgba(240,180,92,.35);
+    border-radius: 999px; text-align: center; }
   @media (max-width: 640px) { .private { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -354,6 +373,7 @@ _PAGE = """<!DOCTYPE html>
   <div class="orb" id="orb" data-state="offline"><div id="fx"></div></div>
   <div class="status" id="status">OFFLINE</div>
   <div class="sub" id="sub">SENSEI isn't running — start the console to wake her</div>
+  <div class="alert" id="alertBanner" hidden></div>
   <div class="activity" id="activity"></div>
   <div class="sys" id="sys"></div>
   <div class="controls" id="controls" hidden>
@@ -377,6 +397,14 @@ _PAGE = """<!DOCTYPE html>
   const orb = document.getElementById("orb");
   const statusEl = document.getElementById("status");
   const subEl = document.getElementById("sub");
+  const alertEl = document.getElementById("alertBanner");
+  let alertTimer = null;
+  function showAlert(text) {
+    alertEl.textContent = text;
+    alertEl.hidden = false;
+    clearTimeout(alertTimer);
+    alertTimer = setTimeout(() => { alertEl.hidden = true; }, 15000);
+  }
   const sysEl = document.getElementById("sys");
   const revealBtn = document.getElementById("reveal");
   const privateEl = document.getElementById("private");
@@ -447,6 +475,9 @@ _PAGE = """<!DOCTYPE html>
   const copyOf = o => ({ glow: o.glow.slice(), core: o.core.slice(), glowA: o.glowA, coreA: o.coreA, pulse: o.pulse, scale: o.scale });
 
   let baseState = "offline";
+  // Wake-word availability (from /api/state): drives the ambient sub-text so
+  // a missing trained model is visible on the orb, not just in logs.
+  let wakeWordOn = false;
   let anim = copyOf(PALETTE.offline);
   let targets = copyOf(PALETTE.offline);
   let oneShot = null;
@@ -460,7 +491,10 @@ _PAGE = """<!DOCTYPE html>
     orb.dataset.state = state;
     const [lbl, sub] = LABELS[state] || LABELS.offline;
     statusEl.textContent = lbl;
-    subEl.textContent = sub;
+    subEl.textContent = (state === "ambient")
+      ? (wakeWordOn ? "Listening for you - say SENSEI or tap Caps Lock"
+                    : "Listening for Caps Lock - wake word off (no trained model yet)")
+      : sub;
     if (!oneShot) targets = copyOf(PALETTE[state] || PALETTE.offline);
     const live = LIVE_STATES.indexOf(state) >= 0;
     if (live && !wasLive) sendCommand("status");
@@ -719,6 +753,7 @@ _PAGE = """<!DOCTYPE html>
       case "snapshot":
         lastLiveTs = Date.now();
         last = ev.data;
+        wakeWordOn = !!(ev.data && ev.data.wake_word);
         setState(last.agent_state);
         sysEl.innerHTML = chipsHTML(last.system);
         if (revealed) renderPrivate();
@@ -773,6 +808,10 @@ _PAGE = """<!DOCTYPE html>
         currentThoughtTs = 0;
         if (reasoningOn) renderReasoning();
         break;
+      case "alert":
+        // Non-fatal warning from the agent (e.g. low memory) — amber line.
+        showAlert(ev.text || "Heads up, boss.");
+        break;
     }
   }
 
@@ -801,6 +840,7 @@ _PAGE = """<!DOCTYPE html>
       const r = await fetch("/api/state?_=" + Date.now());
       const data = await r.json();
       last = data;
+      wakeWordOn = !!data.wake_word;
       setState(data.agent_state);
       sysEl.innerHTML = chipsHTML(data.system);
       if (revealed) renderPrivate();
