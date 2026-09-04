@@ -10,28 +10,30 @@ Add new tool modules here as you build them — exactly like FRIDAY's pattern::
 """
 
 from sensei.tools import (
-    web,
-    weather,
-    finance,
-    system,
-    utils,
+    breadth,
     desktop,
+    finance,
+    memory,
     productivity,
     reminders,
-    memory,
     session,
+    system,
+    utils,
+    weather,
+    web,
 )
 
 
 def register_all_tools(mcp):
     """Register all tool modules onto the MCP server instance."""
-    web.register(mcp)
-    weather.register(mcp)
-    finance.register(mcp)
-    system.register(mcp)
-    utils.register(mcp)
+    breadth.register(mcp)
     desktop.register(mcp)
+    finance.register(mcp)
+    memory.register(mcp)
     productivity.register(mcp)
     reminders.register(mcp)
-    memory.register(mcp)
     session.register(mcp)
+    system.register(mcp)
+    utils.register(mcp)
+    weather.register(mcp)
+    web.register(mcp)
