@@ -50,6 +50,12 @@ _DEFAULT_MODELS = ("whisper-large-v3", "whisper-large-v3-turbo")
 # executor on this slow machine.
 _STT_THREAD_POOL_SIZE = 4
 
+# Deaf-proof tier: local faster-whisper, used only when EVERY Groq model is
+# down. RAM-gated like the local TTS tiers — tiny int8 needs ~300-400 MB, so
+# it must never be loaded into an already-starved 4 GB machine.
+_LOCAL_STT_MIN_FREE_MB = 800
+_VALID_LOCAL_MODELS = ("tiny", "base", "small")
+
 
 class FallbackSTT(lk_stt.STT):
     """Non-streaming STT that rotates across Groq Whisper models on 429.
@@ -67,6 +73,7 @@ class FallbackSTT(lk_stt.STT):
         base_url: str = "https://api.groq.com/openai/v1",
         models: Sequence[str] = _DEFAULT_MODELS,
         timeout: float = 15.0,
+        local_model: str = "",
     ) -> None:
         # Lazy import: the openai SDK is only needed when actually transcribing.
         import openai
@@ -94,15 +101,100 @@ class FallbackSTT(lk_stt.STT):
             max_workers=_STT_THREAD_POOL_SIZE,
             thread_name_prefix="sensei-stt",
         )
+        # Local deaf-proof tier (faster-whisper, offline). Loaded lazily on
+        # first use — never at boot — and RAM-gated. Disabled when the env
+        # knob is empty/off or names an unknown size.
+        self._local_name = (local_model or "").strip().lower()
+        if self._local_name in ("", "off", "none", "false", "0"):
+            self._local_name = ""
+        elif self._local_name not in _VALID_LOCAL_MODELS:
+            logger.warning(
+                "Unknown SENSEI_STT_LOCAL_MODEL %r — local STT disabled "
+                "(use one of %s)",
+                local_model,
+                ", ".join(_VALID_LOCAL_MODELS),
+            )
+            self._local_name = ""
+        self._local_engine = None  # faster_whisper.WhisperModel — lazy
         logger.info(
-            "FallbackSTT active — Groq Whisper model chain: %s",
+            "FallbackSTT active — Groq Whisper model chain: %s%s",
             ", ".join(self._models),
+            f" + local faster-whisper '{self._local_name}' (RAM-gated)"
+            if self._local_name
+            else "",
         )
 
     @property
     def models(self) -> tuple[str, ...]:
         """The model chain in rotation order."""
         return tuple(self._models)
+
+    @property
+    def local_model(self) -> str:
+        """The configured local faster-whisper model ("" = disabled)."""
+        return self._local_name
+
+    def _local_enabled(self) -> bool:
+        """True when the local tier is configured AND there is RAM to spare.
+
+        Mirrors the local-TTS guard: on this 4 GB laptop a loaded Whisper
+        model on top of Chrome/torch is how machines die with "paging file
+        is too small". When free RAM is low the tier reports disabled so the
+        caller keeps whatever error Groq gave instead of crashing the turn.
+        """
+        if not self._local_name:
+            return False
+        try:
+            import psutil
+
+            free_mb = psutil.virtual_memory().available / (1024 * 1024)
+            if free_mb < _LOCAL_STT_MIN_FREE_MB:
+                logger.warning(
+                    "Local STT skipped — only %.0f MB free (< %d MB required)",
+                    free_mb,
+                    _LOCAL_STT_MIN_FREE_MB,
+                )
+                return False
+        except Exception:
+            pass  # psutil unavailable — assume there is room
+        return True
+
+    def _transcribe_local(self, buffer: AudioBuffer) -> str:
+        """One local faster-whisper transcription (sync — worker thread).
+
+        Loads the model on first use (downloads once, ~75 MB for tiny) and
+        keeps it resident for the session. int8 + CPU keeps the footprint
+        small enough for the RAM gate above.
+        """
+        import tempfile
+
+        from faster_whisper import WhisperModel
+
+        if self._local_engine is None:
+            self._local_engine = WhisperModel(
+                self._local_name, device="cpu", compute_type="int8"
+            )
+            logger.info("Local faster-whisper model '%s' loaded", self._local_name)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb", suffix=".wav", delete=False
+            ) as fh:
+                fh.write(buffer.to_wav_bytes())
+                tmp_path = fh.name
+            segments, _info = self._local_engine.transcribe(
+                tmp_path, beam_size=1, vad_filter=True
+            )
+            text = " ".join(seg.text.strip() for seg in segments).strip()
+            return text
+        finally:
+            if tmp_path:
+                import os
+
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     # -- rotation machinery ------------------------------------------------
 
@@ -186,12 +278,43 @@ class FallbackSTT(lk_stt.STT):
                 )
             except Exception as exc:
                 last_exc = exc
-                if not _is_quota_error(exc):
-                    raise
-                self._park_current(exc)
+                if _is_quota_error(exc):
+                    self._park_current(exc)
+                else:
+                    # Not a quota issue (outage / 5xx / bad audio) — move to
+                    # the next model without parking this one; a full Groq
+                    # outage cycles the chain once then falls to the local
+                    # tier below instead of killing the turn immediately.
+                    logger.warning(
+                        "STT model %s failed (%s) — trying the next model",
+                        self._models[idx],
+                        exc,
+                    )
+
+        # Every Groq model failed — deaf-proof tier: one local faster-whisper
+        # attempt (offline, free, RAM-gated). If that fails too, the last
+        # Groq error propagates and the session waits for the next segment.
+        if self._local_enabled():
+            try:
+                text = await loop.run_in_executor(
+                    self._executor, self._transcribe_local, buffer
+                )
+                if text:
+                    logger.info(
+                        "Local faster-whisper STT used — all Groq models unavailable"
+                    )
+                    return lk_stt.SpeechEvent(
+                        type=lk_stt.SpeechEventType.FINAL_TRANSCRIPT,
+                        alternatives=[
+                            lk_stt.SpeechData(text=text, language=lang or "en"),
+                        ],
+                    )
+            except Exception as exc:
+                logger.warning("Local STT fallback failed: %s", exc)
+                last_exc = exc
         if last_exc is not None:
             raise last_exc
-        raise RuntimeError("STT: no Groq Whisper models configured")
+        raise RuntimeError("STT: no Whisper models available")
 
     def _transcribe(
         self, model: str, buffer: AudioBuffer, language: str | None

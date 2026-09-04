@@ -131,6 +131,14 @@ class Config:
             if m.strip()
         )
     )
+    # Local faster-whisper model used as the deaf-proof tier when every Groq
+    # Whisper model is rate-limited or down: "tiny" / "base" / "small"
+    # (offline, free). Empty / "off" disables it. The model downloads once
+    # on first use (~75 MB for tiny) and is skipped automatically when free
+    # RAM is low — like the local TTS tiers, this is a fair-weather backup.
+    sensei_stt_local_model: str = field(
+        default_factory=lambda: _optional("SENSEI_STT_LOCAL_MODEL", "tiny").strip().lower()
+    )
 
     # --- Sarvam AI (unused — kept for legacy compatibility) ---
     sarvam_api_key: str = field(default_factory=lambda: _optional("SARVAM_API_KEY", ""))

@@ -5,6 +5,67 @@
 
 ---
 
+## Hardening round — boot model probe + local deaf-proof STT + wake-mic resilience (September 4, 2026)
+
+> FUTURE_PLANS breakage-table items #1, #2, #4 and #14. The theme: find
+> problems at boot instead of mid-conversation, and never go deaf or die
+> silently when a provider or the audio stack misbehaves.
+
+### What was built
+- **Boot probe for dead Gemini models (`llm_guard.py`) — NEW
+  `probe_availability()`:** checks every Gemini engine in the chain against
+  the account's `models.list` — a metadata call that burns ZERO generation
+  quota, so it runs at every boot. Missing models are parked dead for the
+  session up front (the same cooldown a live 404 gets), instead of wasting a
+  rotation slot mid-turn. `voice_agent.py` runs it 3 s after startup on a
+  background task — never delays the greeting. Verified live: 6/6 chain
+  models listed (aliases like `gemini-flash-latest` DO appear in the list,
+  so a miss really is a removal). Cross-provider engines (Groq/OpenRouter)
+  are left to runtime rotation — the guard doesn't own their clients.
+- **Local deaf-proof STT tier (`stt_guard.py` + faster-whisper dep):** when
+  EVERY Groq Whisper model fails — 429s parked OR a full Groq outage —
+  FallbackSTT now makes one local faster-whisper attempt (offline, free).
+  `SENSEI_STT_LOCAL_MODEL` knob (`tiny`/`base`/`small`, default `tiny`, ~75 MB
+  one-time download); int8 + CPU. RAM-gated at 800 MB free (like the local
+  TTS tiers — seen live: at 570 MB free it correctly declined rather than
+  crash the 4 GB machine). Model loads lazily on first fallback, never at
+  boot. Bonus fix: non-quota Groq errors (5xx outage) now rotate to the next
+  model instead of killing the turn immediately.
+- **Wake-mic device resilience (`wake_word.py`):** the listener now logs the
+  ACTUAL mic device name at start, and a monitor thread watches the stream —
+  sounddevice gives no "device unplugged" event, so a headphone/Bluetooth
+  swap used to kill wake-by-name silently. If the stream goes inactive while
+  she's meant to be listening, it reopens with exponential backoff (3 s →
+  60 s cap). Race-safe: a `stop()`/quiet that wins mid-reopen keeps the mic
+  off, and replaced streams stand old monitors down (no duplicate opens).
+- **Deps** — `faster-whisper>=1.1` (uv add OK). Config: `SENSEI_STT_LOCAL_MODEL`
+  in `config.py` + `.env.example`.
+
+### Verified
+- py_compile clean on all touched modules.
+- **LIVE probe** (real key): models.list returns all 6 chain models → all
+  "ok", none parked, no quota spent.
+- STT routing (patched network): outage path (non-quota errors rotate → 2
+  Groq attempts → local) PASS; quota path (429s park → cycle → local) PASS;
+  local-off path propagates the last Groq error cleanly; RAM gate observed
+  live declining at 570 MB free.
+- **REAL local transcription:** tiny model downloaded once and transcribed a
+  sample wav correctly ("Good evening, boss…") — model now cached in the HF
+  cache for production use.
+- Wake monitor: reopen-with-backoff fires on a dead stream; identity guard
+  stands down replaced streams.
+- Console boot smoke (real LiveKit session): zero errors; log shows
+  "FallbackSTT active … + local faster-whisper 'tiny' (RAM-gated)" and
+  "Boot probe: 6/6 Gemini models verified; parked: none"; greeting spoken.
+
+### Next / notes
+- Local STT first-load latency is high (model load + download on this CPU) —
+  it's an emergency deaf-proof tier, not a daily path. Groq stays primary.
+- Live wake-cycle test pending (user): unplug/replug headphones while the
+  standby is in ambient — the listener should recover within ~3-30 s.
+
+---
+
 ## Session continuity BUILT — voice "goodbye" / "goodnight" now ends the session (September 4, 2026)
 
 > FUTURE_PLANS near-term item. Previously the only session ends were the ~5 min

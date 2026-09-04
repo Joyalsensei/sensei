@@ -74,6 +74,7 @@ async def entrypoint(ctx: JobContext) -> None:
     stt_engine = FallbackSTT(
         api_key=cfg.groq_api_key,
         models=cfg.groq_stt_models,
+        local_model=cfg.sensei_stt_local_model,
     )
 
     # Large Language Model — Gemini via cfg.gemini_model (defaults to
@@ -170,6 +171,24 @@ async def entrypoint(ctx: JobContext) -> None:
         thinking_level=cfg.sensei_thinking_level,
         on_thought=_publish_thought if cfg.sensei_thinking_level else None,
     )
+
+    # ── Boot probe: verify the model chain exists (free, no quota) ─────
+    # models.list is a metadata call, so checking every Gemini model once at
+    # startup costs nothing. A model renamed/removed server-side (the
+    # gemini-2.5-flash → 404 case) is otherwise only found mid-turn when the
+    # chain rotates onto it; the probe finds it now and parks it, so the
+    # chain never wastes a slot. Runs in the background — never delays the
+    # greeting.
+    async def _boot_probe() -> None:
+        try:
+            await asyncio.sleep(3.0)
+            await asyncio.get_running_loop().run_in_executor(
+                None, llm_engine.probe_availability
+            )
+        except Exception:
+            logger.debug("Boot probe failed", exc_info=True)
+
+    asyncio.create_task(_boot_probe())
 
     # Text-to-Speech — four-tier voice ladder so SENSEI never goes silent
     # or robotic: Edge-TTS (free neural) → ElevenLabs (premium, if key) →

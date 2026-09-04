@@ -469,6 +469,7 @@ class QuotaGuardLLM(google.LLM):
         **kwargs: Any,
     ) -> None:
         self._fallback_text = fallback_text
+        self._gemini_api_key = api_key
         super().__init__(model=model, api_key=api_key, **kwargs)
 
         def _engine(m: str) -> google.LLM:
@@ -535,6 +536,73 @@ class QuotaGuardLLM(google.LLM):
     def model(self) -> str:
         """Current active model (rotates as quotas are exhausted)."""
         return self._llms[self._model_index].model
+
+    @property
+    def model_chain(self) -> tuple[str, ...]:
+        """Every model in the rotation chain, in order."""
+        return tuple(llm.model for llm in self._llms)
+
+    def probe_availability(self) -> dict[str, str]:
+        """Check every Gemini engine against the account's model list.
+
+        ``models.list`` is a metadata call — it burns NO generation quota — so
+        this can run at every boot. A model renamed/removed server-side (the
+        gemini-2.5-flash → 404 case) is otherwise only discovered when a turn
+        rotates onto it mid-conversation; the probe finds it up front and
+        parks it dead for the session (the same cooldown a live 404 gets), so
+        the chain never wastes a slot on it.
+
+        Only Google engines are probed: cross-provider engines (Groq /
+        OpenRouter) ride on OpenAI-compatible clients this guard doesn't own,
+        and are left to runtime rotation.
+
+        Returns ``{model: 'ok' | 'missing' | 'error'}``. An outright failure
+        of the list call itself (offline, API hiccup) logs a warning and
+        returns an empty dict — probing is best-effort and must never take
+        the agent down.
+        """
+        results: dict[str, str] = {}
+        if not self._gemini_api_key:
+            return results
+        try:
+            from google import genai
+
+            client = genai.Client(api_key=self._gemini_api_key)
+            available = {
+                m.name.removeprefix("models/") for m in client.models.list()
+            }
+        except Exception as exc:
+            logger.warning(
+                "Boot probe skipped — models.list unavailable: %s", exc
+            )
+            return results
+        for idx, engine in enumerate(self._llms):
+            if not isinstance(engine, google.LLM):
+                continue  # cross-provider engine — runtime rotation handles it
+            name = engine.model
+            if name in available:
+                results[name] = "ok"
+                continue
+            # Not in the account's model list — park it dead for the session,
+            # exactly like a live 404 would. (Verified: even aliases like
+            # ``gemini-flash-latest`` DO appear in models.list, so a miss is a
+            # real removal/rename, not an alias.)
+            results[name] = "missing"
+            self._cooldown_until[idx] = float("inf")
+            logger.warning(
+                "Boot probe: model %s is NOT in your account's model list — "
+                "parked for this session (likely renamed/removed server-side)",
+                name,
+            )
+        ok = sum(1 for v in results.values() if v == "ok")
+        bad = [k for k, v in results.items() if v != "ok"]
+        logger.info(
+            "Boot probe: %d/%d Gemini models verified; parked: %s",
+            ok,
+            len(results),
+            ", ".join(bad) if bad else "none",
+        )
+        return results
 
     def _mark_current_unavailable(self, exc: BaseException | None) -> None:
         """Park the current model until its cooldown expires (or forever if dead).

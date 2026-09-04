@@ -33,6 +33,7 @@ dependencies = [
     # FRIDAY Steps 1+2: background standby — local wake word + Caps Lock hook
     "openwakeword>=0.6.0",
     "pynput>=1.7.6",
+    "faster-whisper>=1.1",
 ]
 
 [project.scripts]
