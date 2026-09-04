@@ -209,6 +209,9 @@ class Standby:
         except Exception:
             self._agent_log = None
             self._agent_log_fh = None
+        # Drop any stale end-request from a previous run (e.g. a console-mode
+        # goodbye with no standby around) so it can never misfire now.
+        hud_state.clear_end_request()
         try:
             self._agent_proc = subprocess.Popen(
                 self._agent_command,
@@ -240,6 +243,12 @@ class Standby:
             except Exception:
                 pass
             self._agent_log_fh = None
+        # Did SENSEI end the session HERSELF (voice "goodbye" / "goodnight")?
+        # The agent writes the reason just before exiting; read it before the
+        # cleanup below so the next mode honors the request (quiet = mic off,
+        # otherwise back to ambient wake-listening).
+        end_reason = hud_state.read_end_request()
+        hud_state.clear_end_request()
         if proc.returncode != 0 and elapsed < self._CRASH_WINDOW_S:
             logger.error(
                 "Agent crashed (exit %s after %.0fs) — orb shows error; log: %s",
@@ -249,8 +258,26 @@ class Standby:
             if tail:
                 logger.error("Agent crash log tail:\n%s", tail)
             self._crash_cleanup()
+        elif end_reason == "quiet":
+            # "goodnight, SENSEI" — end the session AND go quiet: the mic
+            # stays off (no re-acquire), wake word disabled. Caps Lock or the
+            # quiet toggle brings her back.
+            with self._lock:
+                self._agent_proc = None
+                self._mode = "quiet"
+                self._set_caps_lock(False)
+                hud_state.write_state("quiet")
+                # NB: _wake.stop() is a no-op on an already-stopped listener;
+                # the mic simply is NOT re-acquired — quiet keeps it off.
+                self._wake.stop()
+            logger.info(
+                "Agent session ended (requested quiet) — mic off, standing by"
+            )
         else:
-            logger.info("Agent session ended (exit %s) — returning to ambient", proc.returncode)
+            logger.info(
+                "Agent session ended (exit %s) — returning to ambient",
+                proc.returncode,
+            )
             self._session_cleanup()
 
     def _log_tail(self) -> str:

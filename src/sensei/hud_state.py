@@ -151,3 +151,49 @@ def clear_state() -> None:
     except Exception:
         logger.debug("HUD state clear failed", exc_info=True)
     _fan_out({"type": "state", "state": "offline", "ts": time.time()})
+
+
+# ---------------------------------------------------------------------------
+# Session-end request — how SENSEI tells the standby WHY a session ended.
+# ---------------------------------------------------------------------------
+# The voice agent writes this tiny file right before it stops itself (voice
+# "goodbye, boss" / "goodnight, SENSEI"). The standby reads it when the agent
+# process exits and picks the next mode: "quiet" → mic off; anything else →
+# back to ambient (wake-listening). Stored next to the state file in
+# Documents/sensei_notes/, deleted by whoever consumed it (the standby) and
+# cleared at every agent spawn so a stale reason can never misfire.
+_END_REQ_FILE = _STORE_DIR / "sensei_end_request.json"
+
+
+def write_end_request(reason: str) -> None:
+    """Record why the agent is ending the session ("goodbye" / "quiet")."""
+    try:
+        _STORE_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {"reason": reason, "ts": time.time()}
+        tmp = _END_REQ_FILE.with_suffix(".tmp")
+        with _lock, open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        os.replace(tmp, _END_REQ_FILE)
+    except Exception:
+        logger.debug("End-request write failed", exc_info=True)
+
+
+def read_end_request() -> str | None:
+    """The requested end reason, or ``None`` when no request is pending."""
+    try:
+        with _lock, open(_END_REQ_FILE, encoding="utf-8") as f:
+            return str(json.load(f).get("reason", "") or "") or None
+    except FileNotFoundError:
+        return None
+    except Exception:
+        logger.debug("End-request read failed", exc_info=True)
+        return None
+
+
+def clear_end_request() -> None:
+    """Delete a pending end request (consumed by the standby, or stale)."""
+    try:
+        with _lock:
+            _END_REQ_FILE.unlink(missing_ok=True)
+    except Exception:
+        logger.debug("End-request clear failed", exc_info=True)

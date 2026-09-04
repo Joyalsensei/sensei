@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 
 from livekit.agents import (
@@ -284,6 +285,20 @@ async def entrypoint(ctx: JobContext) -> None:
             "with the user first."
         )
 
+        instructions += (
+            "\n\n=== ENDING THE SESSION ===\n"
+            "When the user is clearly done talking — a real farewell \"goodbye, "
+            "boss\", \"goodnight\", \"go to sleep\", \"shut down\", \"see you\", "
+            "or an explicit \"end the session\" — call end_session() silently "
+            "with reason='goodbye'. For \"goodnight\" / going to bed, use "
+            "reason='quiet' (microphone fully off).\n"
+            "• Call it only for a CLEAR goodbye — never mid-task, and not for "
+            "casual remarks that happen to include the word 'bye'.\n"
+            "• Keep your warm one-line farewell as your final reply — the "
+            "session ends right after you finish speaking it. Never announce "
+            "the tool call itself."
+        )
+
         # ── Voice Agent (v1.6.6 API) — with MCPToolset ────────────────
         agent = Agent(
             instructions=instructions,
@@ -367,9 +382,119 @@ async def entrypoint(ctx: JobContext) -> None:
 
         _hb_task = asyncio.create_task(_heartbeat())  # noqa: F841 — used in finally block
 
+        # ── Voice session-end: "goodbye" / "goodnight" spoken to SENSEI ──
+        # Two paths request an end (both land here): the model calls the
+        # end_session tool (reason goodbye/quiet), or the turn logger's
+        # keyword fallback fires (safety net when the model doesn't call the
+        # tool). Either way we let SENSEI FINISH the reply she is speaking
+        # first — no cutting her off mid-farewell — then stop the session and
+        # record why. The standby reads the recorded reason when the agent
+        # process exits: "quiet" → mic off; anything else → ambient.
+        _end_pending = [False]
+
+        async def _end_after_turn(reason: str) -> None:
+            if _end_pending[0]:
+                return  # already ending
+            _end_pending[0] = True
+            logger.info(
+                "Session end requested (reason=%s) — waiting for her to finish",
+                reason,
+            )
+            user_spoke_again = False
+
+            def _watch_user(ev) -> None:
+                nonlocal user_spoke_again
+                item = getattr(ev, "item", None)
+                if getattr(item, "role", "") == "user":
+                    user_spoke_again = True
+
+            try:
+                session.on("conversation_item_added", _watch_user)
+            except Exception:
+                pass  # listener optional — the idle poll still works
+            idle_since: float | None = None
+            start = time.monotonic()
+            try:
+                while time.monotonic() - start < 25.0:
+                    if user_spoke_again:
+                        # She said goodbye but the user immediately kept
+                        # talking — they changed their mind. Stand down.
+                        logger.info("User spoke again — session end cancelled")
+                        _end_pending[0] = False
+                        return
+                    if _current_state[0] == "idle":
+                        if idle_since is None:
+                            idle_since = time.monotonic()
+                        elif time.monotonic() - idle_since >= 2.0:
+                            break  # she finished speaking — end cleanly
+                    else:
+                        idle_since = None
+                    await asyncio.sleep(0.5)
+                else:
+                    # Deadline (25 s) hit while she was still busy — end
+                    # anyway rather than trap the session open.
+                    logger.warning(
+                        "Session-end deadline hit while busy — ending anyway"
+                    )
+            finally:
+                try:
+                    session.off("conversation_item_added", _watch_user)
+                except Exception:
+                    pass
+            # Record WHY for the standby, then stop → clean shutdown → exit.
+            try:
+                from sensei import hud_state as _hud
+
+                _hud.write_end_request(reason)
+            except Exception:
+                logger.debug("End-request write failed", exc_info=True)
+            stop_event.set()
+
+        def _request_end(reason: str) -> None:
+            """Schedule a graceful end from whichever thread fired it."""
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                logger.debug("No running loop — ignoring session-end request")
+                return
+            loop.create_task(_end_after_turn(reason))
+
         # ── Memory: log every turn so future sessions can recall it ────
         try:
             from sensei import memory_store as _mem
+
+            # Keyword safety net: if the user clearly says goodbye / goodnight
+            # and the model didn't call end_session, end the session anyway
+            # (gracefully — after her reply). Strong farewell phrases only,
+            # plus guards so questions and mid-sentence mentions can't kill
+            # the session: a farewell is a short, non-question statement.
+            _FAREWELL_RE = re.compile(
+                r"\b(goodbye|good bye|bye|see you|good night|goodnight|night night|"
+                r"shut it? down|shut up|go to sleep|signing off|lights out|"
+                r"that'?s (all|it) for (now|tonight|today)|end (the )?(session|"
+                r"conversation|chat)|i'?m done (talking|for|with you)|we'?re done)\b"
+            )
+            _QUIET_RE = re.compile(
+                r"\b(goodnight|good night|night night|go to sleep|lights out)\b"
+            )
+            # Starts that mean the utterance is a question or a request about
+            # saying goodbye — never the user actually saying farewell.
+            _NON_FAREWELL_START_RE = re.compile(
+                r"^(what|why|how|can|could|would|when|where|who|is|are|do|does|"
+                r"tell me about|tell me to|explain|define|meaning of|remind|remember|"
+                r"schedule|set|write|send|ask|say|make sure|i need to|i want to|"
+                r"i have to|i should|if you|after you|before you)\b"
+            )
+
+            def _farewell_reason(text: str) -> str | None:
+                t = text.strip().lower()
+                if not t or len(t) > 60:
+                    return None  # long turns are work, not farewells
+                if t.endswith("?") or _NON_FAREWELL_START_RE.match(t):
+                    return None  # questions are never farewells
+                if not _FAREWELL_RE.search(t):
+                    return None
+                return "quiet" if _QUIET_RE.search(t) else "goodbye"
 
             def _on_item(ev) -> None:
                 nonlocal last_activity
@@ -387,6 +512,15 @@ async def entrypoint(ctx: JobContext) -> None:
                         _hud.publish_event(
                             "conversation", {"role": role, "text": text}
                         )
+                    if role == "user":
+                        reason = _farewell_reason(text)
+                        if reason:
+                            logger.info(
+                                "Farewell heard in user turn (reason=%s) — "
+                                "ending session",
+                                reason,
+                            )
+                            _request_end(reason)
                 except Exception:
                     pass
 
@@ -464,6 +598,13 @@ async def entrypoint(ctx: JobContext) -> None:
 
             def _command(action: str, payload: dict) -> dict:
                 if action == "end_session":
+                    reason = str((payload or {}).get("reason", "") or "").strip()
+                    if reason in ("goodbye", "quiet"):
+                        # Voice-requested end (end_session tool): let her
+                        # finish the farewell she's speaking, then stop.
+                        agent_loop.call_soon_threadsafe(_request_end, reason)
+                        return {"ok": True, "graceful": True, "reason": reason}
+                    # HUD button / hard end: stop immediately.
                     # Hop onto the agent's loop so the entrypoint's wait
                     # below unblocks; the session then shuts down cleanly and
                     # (console mode) the worker exits.

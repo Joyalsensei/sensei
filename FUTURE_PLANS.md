@@ -42,7 +42,7 @@ not a service to summon. Every future feature should pass these tests:
 | **Ambient proactive voice** | When something matters (reminder fires, watchlist moved, memory review due) and she's in ambient, speak up instead of only glowing | Needs mic handoff (speak, then re-listen) + a speak-while-standby path; Step 5 in the design doc |
 | **Always-on-top orb window** | Browser tab → tiny frameless always-on-top orb window (click-to-talk) | Design doc Step 4; pywebview or a small Tkinter/pygame orb |
 | **Audio device-change resilience** | Bluetooth/headphone swaps break the wake listener silently | Re-open the mic on device-change events (sounddevice's callback error → retry loop) |
-| **Session continuity** | "goodbye, boss" / "goodnight, SENSEI" actually ends or quiets the session (today: silence timeout + Caps Lock only) | Have the agent write a session-end reason to the state file that the standby reads |
+| **Session continuity** | "goodbye, boss" / "goodnight, SENSEI" actually ends or quiets the session (today: silence timeout + Caps Lock only) | **DONE (2026-09-04):** `end_session` tool + keyword safety net → graceful post-farewell end; agent writes `sensei_end_request.json`; standby honors it (`quiet` → mic off, else ambient). Live voice test pending |
 
 ### Medium (new laptop, RAM/GPU available)
 

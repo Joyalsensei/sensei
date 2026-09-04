@@ -5,6 +5,72 @@
 
 ---
 
+## Session continuity BUILT — voice "goodbye" / "goodnight" now ends the session (September 4, 2026)
+
+> FUTURE_PLANS near-term item. Previously the only session ends were the ~5 min
+> silence timeout, the HUD button, or Caps Lock — saying "goodbye, boss" did
+> nothing. Now SENSEI recognizes a real farewell, finishes her reply, then ends
+> the session herself — and "goodnight" drops the standby into Quiet mode (mic
+> off). (Also this session: finished the half-committed OpenRouter config that
+> would have crashed voice_agent at startup, restored the .env.example docs,
+> committed the whole FRIDAY 1+2 backlog + docs.)
+
+### What was built
+- **NEW `src/sensei/tools/session.py`** — MCP tool `end_session(reason)`
+  (`'goodbye'` | `'quiet'`), registered → 47 tools. Docstring tells the model
+  to call it silently ONLY on a clear farewell and to keep the farewell as its
+  final reply. Routes through `hud_state.execute_command` (same path as the
+  HUD's END SESSION button), so a standalone run without a live agent gets a
+  clean "not running" message.
+- **Graceful end, never a cut-off** (`voice_agent.py`) — `_end_after_turn()`:
+  when an end is requested mid-conversation, SENSEI keeps talking; the session
+  stops only once she's idle (2 s of quiet after finishing) — or 25 s deadline
+  as a fail-safe. If the user speaks again during the wait, the end is
+  cancelled (they changed their mind). `_request_end()` schedules it from any
+  thread (tool call = FastMCP thread, keyword net = agent loop).
+- **Two triggers, both land on the same graceful path:**
+  1. The model calls `end_session` (natural-language farewell detection) —
+     new "ENDING THE SESSION" block in the system prompt.
+  2. Keyword safety net in the turn logger — strong phrases only
+     (goodbye/bye/see you/goodnight/shut down/i'm done/that's all for now…),
+     guarded against false positives: questions (ends with `?` or starts with
+     what/why/can/tell me…), "remind me to…"/"say goodbye to…"-style
+     requests, and turns > 60 chars never fire. Unit-checked over 21 cases.
+- **Standby honors the reason** (`standby.py`) — the agent writes
+  `sensei_end_request.json` (new `hud_state` helpers: `write_end_request` /
+  `read_end_request` / `clear_end_request`) just before exiting. `_watch_agent`
+  reads it on exit: `'quiet'` → session ends into Quiet (mic stays off, wake
+  listener not re-acquired); anything else / no request → Ambient as before.
+  Stale requests are cleared at every agent spawn so a leftover console-mode
+  goodbye can never misfire.
+- **Config** — none new; the HUD already renders quiet/ambient states.
+
+### Verified
+- py_compile clean on all touched modules (hud_state/voice_agent/standby/session).
+- End-request file round-trip (write → read → overwrite → clear) passes.
+- Farewell classifier: 21-case table — goodbye/goodnight/shut-up/i'm-done fire
+  with the right reason; "what does quiet mode do?", "can you go to sleep",
+  "remind me to say goodbye to grandma", "say goodbye to the team for me" and
+  other questions/requests do NOT fire. PASS.
+- **Standby integration (real subprocess):** a fake agent that writes
+  `'quiet'` then exits → standby lands in quiet (state file quiet, mic off);
+  `'goodbye'` and no-request → ambient. All three PASS.
+- Tool registration: `end_session` present in the live FastMCP toolset (47
+  tools) with the right description.
+- Console boot smoke (real LiveKit session): clean startup, no errors, HUD
+  serving, LLM chain + AEC warmup OK.
+
+### Next / notes
+- Live voice test pending (user): say "goodbye, boss" mid-conversation → she
+  says farewell then the console exits; under standby she'd return to ambient.
+  "goodnight, SENSEI" → quiet. The keyword net is the backstop if the model
+  ever declines to call the tool.
+- This makes the standby experience complete enough to adopt at login
+  (`hud-autostart on`) — decision deferred by the user until the wake model
+  is trained (still the one open FRIDAY item).
+
+---
+
 ## FRIDAY Steps 1+2 BUILT — background standby + wake word (August 14, 2026)
 
 > Design doc: `FRIDAY_STEPS_1_2_DESIGN.md` (approved). Build map followed.

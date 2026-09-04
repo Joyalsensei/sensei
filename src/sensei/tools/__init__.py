@@ -19,6 +19,7 @@ from sensei.tools import (
     productivity,
     reminders,
     memory,
+    session,
 )
 
 
@@ -33,3 +34,4 @@ def register_all_tools(mcp):
     productivity.register(mcp)
     reminders.register(mcp)
     memory.register(mcp)
+    session.register(mcp)
