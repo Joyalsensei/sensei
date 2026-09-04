@@ -64,6 +64,14 @@ class Standby:
         self._led_guard_until = 0.0  # ignore our own keybd_event feedback
         self._kb_listener = None
 
+        # Ambient proactive voice — she speaks up in standby when a reminder
+        # is due (SENSEI_AMBIENT_ANNOUNCE=0 disables). Timestamp-gated so one
+        # due reminder can't re-announce every poll.
+        self._announce_enabled = (
+            os.environ.get("SENSEI_AMBIENT_ANNOUNCE", "1").strip() != "0"
+        )
+        self._ambient_cooldown_until = 0.0
+
         self._idle_minutes = (
             cfg.sensei_session_idle_minutes if idle_minutes is None else idle_minutes
         )
@@ -318,6 +326,91 @@ class Standby:
                 self._wake.start()  # re-acquire the mic for the wake listener
             # quiet stays quiet — the mic must stay off
 
+    # ── Ambient proactive voice ────────────────────────────────────────
+    # FUTURE_PLANS: in standby she used to only GLOW when something mattered.
+    # Now, when a saved reminder falls due while she's ambient, she speaks it
+    # aloud herself (edge-tts → speakers), then removes it — the same
+    # deliver-then-clear rule the in-session proactive agent uses. Watchlist /
+    # memory-review nudges are deliberately not here yet (need network polling
+    # / thresholds tuned to not nag).
+    _ANNOUNCE_INTERVAL_S = 8.0
+    _ANNOUNCE_COOLDOWN_S = 45.0
+
+    def _ambient_announcer(self) -> None:
+        """Background poller: speak due reminders while in ambient mode."""
+        while not self._stop.is_set():
+            time.sleep(self._ANNOUNCE_INTERVAL_S)
+            try:
+                self._announce_due_reminders()
+            except Exception:
+                logger.debug("Ambient announce error", exc_info=True)
+
+    def _announce_due_reminders(self) -> None:
+        """Speak the earliest due reminder (if any) and remove it."""
+        with self._lock:
+            if self._mode != "ambient" or self._agent_proc is not None:
+                return  # sessions and quiet mode never interrupt with nudges
+            if time.monotonic() < self._ambient_cooldown_until:
+                return
+        try:
+            from sensei.reminder_store import get_pending_reminders
+
+            due = get_pending_reminders()
+        except Exception:
+            return
+        if not due:
+            return
+        due.sort(key=lambda r: r.datetime_iso)  # earliest first
+        reminder = due[0]
+
+        # Hand the mic over while she talks — pausing the wake listener so she
+        # can't trigger on her own voice, then resume (unless the mode changed
+        # to session/quiet mid-speech, in which case the newcomer owns the mic).
+        with self._lock:
+            self._wake.stop()
+        with self._lock:
+            still_ambient = self._mode == "ambient" and self._agent_proc is None
+        if not still_ambient:
+            # A session or quiet started while we were fetching — don't talk
+            # over it.
+            with self._lock:
+                if self._mode == "ambient" and self._agent_proc is None:
+                    self._wake.start()
+                self._ambient_cooldown_until = time.monotonic() + self._ANNOUNCE_COOLDOWN_S
+            return
+
+        line = f"Boss, reminder: {reminder.text}."
+        try:
+            from sensei import hud_state
+
+            hud_state.publish_event(
+                "alert", {"text": f"Reminder due: {reminder.text}"}
+            )
+        except Exception:
+            pass  # HUD optional
+        ok = False
+        try:
+            from sensei import ambient_voice
+
+            ok = ambient_voice.speak(line)
+        except Exception as exc:
+            logger.warning("Ambient speak unavailable: %s", exc)
+        with self._lock:
+            if self._mode == "ambient" and self._agent_proc is None:
+                self._wake.start()  # re-arm the wake listener
+            self._ambient_cooldown_until = time.monotonic() + self._ANNOUNCE_COOLDOWN_S
+        if ok:
+            # Delivered — clear it (same rule as the in-session proactive
+            # agent: only remove when it was actually spoken, so a failed TTS
+            # doesn't silently drop a reminder).
+            try:
+                from sensei.reminder_store import remove_reminder
+
+                remove_reminder(reminder.id)
+                logger.info("Ambient reminder delivered: %s", reminder.text)
+            except Exception:
+                pass
+
     # ── Caps Lock LED (Windows): light on = she's listening ────────────
 
     def _set_caps_lock(self, on: bool) -> None:
@@ -380,9 +473,19 @@ class Standby:
         if not self._wake.start():
             logger.warning("Wake-by-name unavailable — Caps Lock still works")
         self._start_caps_hook()
+        if self._announce_enabled:
+            threading.Thread(
+                target=self._ambient_announcer,
+                daemon=True,
+                name="standby-announcer",
+            ).start()
 
         wake_name = self._wake.model_name or "SENSEI"
-        logger.info("Standby ready — say '%s' or tap Caps Lock", wake_name)
+        logger.info(
+            "Standby ready — say '%s' or tap Caps Lock%s",
+            wake_name,
+            " (ambient voice on)" if self._announce_enabled else "",
+        )
         try:
             while not self._stop.wait(1.0):
                 pass

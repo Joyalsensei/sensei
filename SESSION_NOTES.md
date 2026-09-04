@@ -5,6 +5,73 @@
 
 ---
 
+## Follow-up round — small-fix batch, wake helper, breadth tools, ambient voice (September 4, 2026)
+
+### 1. Small-fix batch (6 breakage-table follow-ups) — commit 8174941
+- HUD: `/api/state` reports `wake_word`; ambient sub-text now says "wake word
+  off (no trained model yet)" when no model exists — visible on the orb.
+- HUD: new alert banner element — agent publishes `alert` events (low RAM
+  watch: <350 MB free → amber line, once per episode; clears at 600 MB).
+- Standby: singleton pid-file lock (`psutil.pid_exists`) — a second standby
+  instance exits instead of double-spawning agents on wake.
+- Idle watchdog: assistant output + tool-call activity now reset the idle
+  clock (a long reply or long tool run can't end the session under her).
+- STT: in-session LRU transcript cache keyed on audio-bytes hash — repeated
+  phrases skip Groq entirely (verified: 2nd identical utterance costs 0
+  quota).
+- Memory DB: `compact_memory()` VACUUM tool + daily background auto-compact
+  past 4 MB. Testing caught a real deadlock (`_set_meta` re-acquiring the
+  non-reentrant module lock mid-VACUUM) — fixed by writing the meta row on
+  the same connection.
+
+### 2. Wake-model helper — `examples/record_wake_samples.py`
+Interactive recorder for the custom "SENSEI" model: level-metered takes,
+"too quiet — redo" logic, variation tips between takes, zips clips to
+`voice_samples/wake_sensei.zip`, drops a README, opens the openWakeWord
+Colab. `--check` does a mic sanity pass (verified live on this machine).
+The training itself stays a user job (~1 h Colab) — the friction is gone.
+
+### 3. Phase 5 breadth tools — `tools/breadth.py` (55 tools total)
+`get_market_summary` (US+India indices, Yahoo), `get_watchlist_prices`,
+`github_search_repos` + `github_user_profile` (public API, TTL-cached),
+`days_until`, `timezone_now`, `utc_now` — all live-tested against the real
+APIs. `tzdata` dep added (Windows zoneinfo needs it for non-local zones).
+Real Google/Microsoft calendar sync = OAuth project → deferred (doc'd in
+module); reminders stay the local schedule store.
+
+### 4. Ambient proactive voice — NEW `ambient_voice.py` + standby announcer
+SENSEI now SPEAKS in standby when a saved reminder falls due (the "Sir, the
+Mark II is ready" moments), instead of only glowing:
+- `ambient_voice.speak()` — edge-tts (her voice) → mp3 → soundfile →
+  sounddevice playback, SAPI5 (pyttsx3) fallback when offline.
+- Standby `_ambient_announcer` thread (8 s poll, 45 s cooldown): ambient
+  mode only (never during sessions or quiet); pauses the wake listener
+  while speaking (she can't trigger on her own voice) and re-arms after;
+  removes the reminder ONLY after successful delivery (same rule as the
+  in-session proactive agent); publishes a HUD alert line so the page shows
+  it too. `SENSEI_AMBIENT_ANNOUNCE=0` disables.
+- Watchlist / memory-review nudges deliberately not in this pass (need
+  network polling + thresholds tuned so they never nag).
+
+### Verified
+- py_compile + node --check on all touched files.
+- Compact round-trip on the real DB; STT cache (2nd call = 1 groq call);
+  singleton lock (2nd acquire False); dashboard smoke (`wake_word` key +
+  banner present); breadth tools called live (markets/GitHub/timezones all
+  return sane data; fixed UTC-offset formatting `UTC+5:30` and added tzdata).
+- Ambient announcer (patched speaker): due reminder spoken + cleared; 45 s
+  cooldown suppresses repeats; quiet mode stays silent; failed speech keeps
+  the reminder. All PASS. (Real audio out left for the user's live test.)
+
+### Next / notes
+- Ambient voice live test (user): set a reminder for 2 minutes out, keep the
+  standby in ambient — she should speak it aloud once, and the HUD should
+  show the amber "Reminder due" line.
+- Open: watchlist/memory ambient nudges, real calendar sync, the wake-model
+  training itself, and adopting standby at login (`hud-autostart on`).
+
+---
+
 ## Hardening round — boot model probe + local deaf-proof STT + wake-mic resilience (September 4, 2026)
 
 > FUTURE_PLANS breakage-table items #1, #2, #4 and #14. The theme: find
