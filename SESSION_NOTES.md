@@ -1,0 +1,757 @@
+# SESSION NOTES — SENSEI (save point)
+
+**Latest:** August 14, 2026 · HUD autostart fixed at login + Phase 4 complete (scratchpad + HUD reasoning panel) + **FRIDAY Steps 1+2 design APPROVED** (background SENSEI + "SENSEI" wake word — see `FRIDAY_STEPS_1_2_DESIGN.md`).
+**Status:** working — memory live-tested; HUD redesigned around a live state orb (personal data hidden by default), `console` starts SENSEI + HUD together, HUD autostarts at Windows login (currently ENABLED on this machine). **Phase 4 is done. Next build: FRIDAY Steps 1+2** (ambient/session/quiet modes, Caps Lock talk-toggle w/ LED, custom "SENSEI" wake model).
+
+---
+
+## FRIDAY Steps 1+2 BUILT — background standby + wake word (August 14, 2026)
+
+> Design doc: `FRIDAY_STEPS_1_2_DESIGN.md` (approved). Build map followed.
+
+### What was built
+- **`wake_word.py`** — `WakeWordListener`: openWakeWord (0.6.0) ONNX model on
+  the mic (sounddevice, 16 kHz / 80 ms frames), threshold + cooldown gating,
+  `start()/stop()` = mic handoff. `available` is False until a model file
+  exists (`models/sensei.onnx` or `SENSEI_WAKE_MODEL`) — no model = graceful
+  skip, Caps Lock still works. Custom "SENSEI" model comes from the
+  openWakeWord Colab (free, ~1 h, needs the user's voice samples).
+- **`standby.py`** — `Standby` state machine (ambient / session / quiet):
+  hosts the HUD (start_in_thread), listens for wake, hooks Caps Lock (tap =
+  talk toggle, ~2 s hold = quiet; the key LED is forced via ctypes
+  keybd_event counter-toggle, with a feedback guard for our own injection),
+  spawns the agent hidden (`pythonw -m sensei console`, SENSEI_NO_HUD=1,
+  CREATE_NO_WINDOW, idle env set) and watches it; on exit → ambient + mic
+  re-acquire. No double-wake (live-proc check). A state-file watcher (1 s)
+  re-publishes the agent's file writes onto the standby's in-process WS bus
+  so the orb updates ~1 s live even though the agent is a separate process.
+- **`voice_agent.py`** — opt-in idle watchdog: `SENSEI_SESSION_IDLE_MINUTES`
+  (read from env directly → manual console stays 0/off); resets on every
+  user turn, fires `stop_event` after N silent minutes → clean self-end.
+- **`__main__.py`** — `standby` + `console` subcommands (`python -m sensei
+  console` == `sensei-agent console`, needed for the hidden spawn).
+- **`autostart.py`** — now writes `SENSEI-STANDBY.vbs` (`pythonw -m sensei
+  standby`); `on` removes the legacy HUD-only VBS, `off`/`status` handle both.
+- **Orb states** — ambient (dim violet, slow pulse) + quiet (dark, dim);
+  `_agent_state` accepts them; page controls stay hidden in standby modes
+  (LIVE_STATES whitelist).
+- **Config** — `SENSEI_WAKE_MODEL`, `SENSEI_WAKE_THRESHOLD`, `SENSEI_WAKE_DEVICE`,
+  `SENSEI_SESSION_IDLE_MINUTES` (default 5 for standby spawns), `SENSEI_QUIET_HOLD_SECONDS`.
+- **Deps** — `openwakeword>=0.6.0`, `pynput>=1.8.2` (uv sync OK).
+
+### Verified
+- py_compile OK on all touched modules; standby boot smoke test: ambient
+  start → wake gracefully skipped (no model) → Caps Lock hook active → ready.
+- Unit-ish: session start releases mic + spawns agent (real subprocess),
+  double-wake no-op, agent exit → ambient + mic re-acquire, quiet keeps mic
+  off even if cleanup races it, caps-tap dispatch (ambient→session→end,
+  quiet→ambient), state watcher publishes file changes to the bus,
+  `/api/state` returns ambient/quiet, page has both labels + palettes,
+  `python -m sensei standby --help` and `sensei-agent standby --help` route.
+
+### User TODO (the one external dependency)
+- Train the "SENSEI" wake model at the openWakeWord Colab
+  (https://github.com/dscripka/openWakeWord): record ~15 × 3 s samples saying
+  "SENSEI", download the .onnx, drop at `models/sensei.onnx` (or set
+  `SENSEI_WAKE_MODEL`). Until then: Caps Lock only.
+- To adopt: `uv run sensei-agent hud-autostart on` (standby starts at next
+  login, replacing the HUD-only autostart).
+
+---
+
+## Live-test follow-ups — memory name fix, HUD hide bug, Gemini 503 rotation (August 14, 2026)
+
+### 1. Memory correction that never landed (user's live console session)
+- User tried to fix their name spelling mid-conversation; the turn died:
+  gemini-3.6-flash 429 → QuotaGuard rotated to 3.5-flash → **503 "high
+  demand" → unhandled → `Error in _llm_inference_task`** → the correction was
+  never stored. The 503 was not classified by the guard (only 429/quota,
+  404/dead, thought-signature were), so it re-raised and crashed the turn.
+- **Fixed (`llm_guard.py`):** new `_is_server_busy_error()` (status 503 /
+  "unavailable" / "high demand", walks the cause chain) included in the
+  stream catch alongside quota errors → a busy model is parked ~60s and the
+  turn continues on the next model (same path as 429). Rotation log message
+  now says "unavailable (quota/busy)".
+- **Memory fixed directly:** fact id=4 `User's name is Joel.` →
+  `User's name is Joyal (J-O-Y-A-L).` (SQL update on the facts table).
+
+### 2. HUD "Hide conversation & memory" was a no-op
+- `.private` sets `display: grid`, which overrides the UA `[hidden]{display:none}`
+  — so the panels were always visible and the toggle did nothing.
+- **Fixed (`dashboard.py`):** added `[hidden] { display: none !important; }`
+  at the top of the page CSS so the hidden attribute always wins.
+
+### Verified
+- Classifier unit checks: direct/chained/text-only 503 → True; unrelated 500
+  → False; 429 still quota-not-busy; thought-signature untouched.
+- Page HTML serves the `[hidden]` rule; py_compile OK on both files.
+
+---
+
+## HUD upgrade round — activity line, timestamps, bigger orb, page controls (August 14, 2026)
+
+User picked: "Show what she's doing" + "Conversation with timestamps" +
+"Bigger orb / bolder look" + "HUD controls".
+
+### What was built
+- **Live activity line** — `voice_agent.py` subscribes to LiveKit's
+  `tool_execution_updated` (tool_call_started → tool_call_ended; call_id →
+  name map) and publishes `tool` events through hud_state; the page shows
+  "RUNNING · checking the weather…" under the status (humanized label map
+  with snake_case fallback), fading after 3.5s. DONE/TOOL ERROR variants.
+- **Conversation timestamps** — each turn shows HH:MM (`fmtTime`): from the
+  DB row's `created_at` (snapshot/reconcile) or client time for live WS turns.
+- **Bigger orb** — 180px → 240px, glow 90px/165px pulse, particles spawn
+  further out (radius 138–180).
+- **HUD controls** (console mode only; hidden when offline):
+  - `hud_state.py`: `register_command_handler` / `execute_command` — the
+    live agent registers a handler; standalone dashboards get
+    `{"ok": false, "error": "SENSEI isn't running…"}` and the page hides
+    the buttons.
+  - `voice_agent.py`: `_command()` handles `mic` (session.input.
+    set_audio_enabled), `speak` (session.output.set_audio_enabled), `status`,
+    `end_session` (agent-loop `call_soon_threadsafe(stop_event.set)` → the
+    entrypoint's `asyncio.Event().wait()` unblocks → clean shutdown → the
+    worker exits; Ctrl+C path unchanged). Handler unregistered in `finally`.
+  - `dashboard.py`: `POST /api/command`; page buttons MIC / SOUND / END
+    SESSION call it; labels sync on wake (status round-trip).
+
+### Verified
+- py_compile clean (no SyntaxWarning — killed a `\b\w` Python-string-escape
+  bug by replacing the regex with split/map/join); inline JS passes
+  `node --check`; command registry round-trips with a fake handler;
+  `/api/command` works over HTTP; page serves all new elements. The
+  `[hidden]{display:none!important}` fix (earlier entry) also keeps the
+  controls row hidden in standalone mode.
+
+---
+
+## HUD WebSocket zombie loop — endless `socket.send() raised exception` spam (August 14, 2026)
+
+### Symptom (user: `uv run sensei-agent dashboard`)
+- HUD tab opened but the page stayed blank/offline; the terminal spammed
+  `asyncio: socket.send() raised exception.` every 2 s until Ctrl+C.
+
+### Root cause
+- The dashboard WS endpoint pushes a system-stats event every 2 s but **never
+  consumes receive events**. When the browser's connection dies hard (RST —
+  tab killed by AV/proxy/network), uvicorn's sansio protocol queues a
+  `websocket.disconnect` event — but the endpoint never calls `receive()`, so
+  it never learns.
+- asyncio then marks the transport lost and silently drops every `write()`,
+  logging `socket.send() raised exception.` from the 3rd write on (CPython
+  `selector_events.py` `_conn_lost` branch). The endpoint keeps pushing every
+  2 s → one warning per 2 s, forever. The browser never got its snapshot →
+  blank page. (Clean WS closes were fine — those make the protocol raise, so
+  the endpoint exited. Only hard kills zombied it.)
+- Verified on this machine: the zombie reproduces — after an RST kill the
+  endpoint stays subscribed and keeps sending into the void.
+
+### Fix (`src/sensei/dashboard.py`)
+- `ws_endpoint` now runs two tasks: `_pump` (the existing event/system push)
+  + `_watch` (consumes `receive_text()`; raises on disconnect). First task to
+  finish cancels the other, then unsubscribes. Dead connections now tear down
+  within ~2 s: no zombie, no spam, and the page's 3 s reconnect gets a
+  healthy socket.
+- `main()` now checks `_port_free` first: if the HUD is already serving (e.g.
+  the Windows autostart from login), it prints "already running" and opens
+  the existing page instead of double-binding — Windows SO_REUSEADDR would
+  let a second uvicorn bind 8090 and split/misroute incoming connections.
+
+### Verified
+- py_compile OK; happy path (snapshot + 2 s system events) still flows; clean
+  close AND raw-RST kill both tear down (subscribers → 0); zero asyncio
+  warnings; real headless Chrome holds the page (renders OFFLINE + CPU chip)
+  and exits clean.
+- Standalone `main()` with a busy port prints the "already running" line and
+  returns without binding.
+
+---
+
+## HUD "Show reasoning" panel (August 14, 2026 — after the scratchpad)
+
+### What was built
+- **The scratchpad is now visible on demand**: a new opt-in "Show reasoning"
+  button on the HUD reveals SENSEI's silent reasoning, streamed live while she
+  thinks (dim italic "THOUGHTS · HH:MM" blocks, one per turn, violet pulse on
+  the live block). Never persisted, only shown while the page is open and the
+  button is on.
+
+### How (plumbing)
+- `llm_guard.py`: new `_ThinkingGoogleLLM` (google.LLM subclass) that injects
+  `thinking_config` per-request via `extra_kwargs` (the plugin's own path
+  rebuilds it to a bare `{thinking_level}` dict, dropping `include_thoughts`),
+  and wraps each returned stream's `_parse_part` with `_thought_capture` —
+  peeks at `part.thought` parts (streamed to the callback), then lets the
+  plugin drop them. Thoughts never enter the stream → never spoken, never in
+  the conversation context/memory. `QuotaGuardLLM(on_thought=...)` wires it;
+  capture engines only for gemini-3 models (unchanged for the rest).
+- `voice_agent.py`: `on_thought` → `hud_state.publish_event("reasoning", …)`.
+- `dashboard.py`: reasoning button/panel + `case "reasoning"` handling;
+  blocks close on each conversation item (turn boundary), capped at 8.
+
+### Verified
+- Units: chat() injects `{thinking_level, include_thoughts}` only when a
+  callback is set; thought parts are captured AND dropped; non-thought parts
+  untouched; guard builds capture engines only for gemini-3.
+- **Live (1 req, gemini-3-flash-preview, thinking=low):** thought part arrived
+  (`part.thought=True`, ~350 chars captured chunk-wise), the thought never
+  produced a TEXT CHUNK (dropped), and the spoken reply stayed clean.
+  NOTE: at `minimal` level + trivial turns the model often emits NO visible
+  thoughts (that's by design) — set `SENSEI_THINKING_LEVEL=low` for more.
+- Page renders button/panel; inline JS passes `node --check` (caught + fixed
+  a Python-string-escape bug where `\'` vanished into a bare apostrophe).
+
+---
+
+## Phase 4 complete — internal scratchpad (August 14, 2026)
+
+### Design: native Gemini thinking (NOT prompt/text-hacking)
+- Chosen path: `thinking_config` → `thinking_level` (minimal/low/high) on the
+  LiveKit google plugin. Gemini reasons silently; the plugin streams the
+  thinking parts and **drops them before they reach the spoken stream**
+  (it literally has a `part.thought → return None` guard). Zero prompt changes,
+  zero text-stripping, zero TTS-leak risk, and the existing thought-signature
+  machinery keeps function calling working.
+
+### Implementation
+- `config.py`: `SENSEI_THINKING_LEVEL` → `cfg.sensei_thinking_level`
+  (default `minimal`, empty/`off`/`none` disables; invalid values → `minimal`).
+- `llm_guard.py`: `QuotaGuardLLM(thinking_level=...)` passes
+  `thinking_config` ONLY to engines whose model name contains `gemini-3` —
+  the plugin raises ValueError for `thinking_level` on non-Gemini-3 models
+  (that would break a rotated turn on `gemini-flash-latest`). Gemini 2.5-class
+  models think by default anyway.
+- `voice_agent.py`: wires `thinking_level=cfg.sensei_thinking_level`.
+- `.env.example`: documented.
+
+### Verified
+- py_compile OK; unit check — `low` lands on all 5 gemini-3.* engines,
+  `gemini-flash-latest` untouched; `None` → nothing.
+- Config parse: env `high`→high, empty→None, absent→`minimal`.
+- **Live probe (1 request on gemini-3-flash-preview — 3.6/3.5-flash were
+  daily-quota-exhausted, which itself confirmed the rotation design):**
+  `thinking_level=minimal` accepted (no 400) and "17 × 23" returned exactly
+  `'391'` — reasoning happened and never leaked into the stream. PASS.
+
+### Notes / next
+- Latency: minimal adds little; if it ever feels slow, drop
+  `SENSEI_THINKING_LEVEL=` (empty) in `.env`.
+- Future: surface the (hidden) reasoning in the HUD as an optional
+  "show reasoning" panel — would need include_thoughts plumbing.
+- **FRIDAY Steps 1+2 (background agent + wake word) — design now APPROVED
+  (see `FRIDAY_STEPS_1_2_DESIGN.md`) and is the next build.** (User picked the
+  scratchpad first, which closed out Phase 4.)
+
+---
+
+## HUD autostart fix — died at login (August 14, 2026)
+
+### Symptom (user: "built it to run at login, it didn't work")
+- `SENSEI-HUD.vbs` was in the Startup folder and `hud-autostart status` said ENABLED,
+  but after a shutdown/reboot nothing ever appeared on http://127.0.0.1:8090.
+- Manual repro: `cscript SENSEI-HUD.vbs` spawned pythonw (2 procs = venv redirector
+  + real interpreter) but the real one **died within ~1s**, port never served.
+
+### Root cause (found via sitecustomize exception hook — 1 line)
+- pythonw.exe (no console) gives the process **sys.stdout/sys.stderr = None**.
+- uvicorn 0.51.0's `DefaultFormatter.__init__` calls `sys.stdout.isatty()`
+  unguarded → `AttributeError: 'NoneType' object has no attribute 'isatty'` →
+  `ValueError: Unable to configure formatter 'default'` inside `uvicorn.run()` →
+  process exits. No WER event, no console — a totally silent death.
+- Why it worked in tests from bash: bash/python gave pythonw real file handles,
+  so `sys.stdout` was never None there. WScript.Shell.Run gives it nothing.
+
+### Fix (`src/sensei/__main__.py` → `_setup_logging()`)
+- Before the stream-reconfigure loop: if `sys.stdout`/`sys.stderr` is None, point
+  it at `os.devnull` (real file, has `.isatty()`/`.write()`/`.reconfigure()`).
+  Runs before every entry point (dashboard/agent/server); console launches are
+  untouched because their streams are already real. Version-proof — works no
+  matter what uvicorn does with the streams.
+
+### Verified
+- `cscript SENSEI-HUD.vbs` (the exact login path, no PYTHONPATH/sitecustomize):
+  pythonw stays alive, **port 8090 → 200**, page serves, `/api/state` works.
+- py_compile OK; no regression to console (streams real there → no-op).
+- Diagnostics cleaned up (sitecustomize/launcher/log files all removed).
+
+---
+
+## FRIDAY roadmap — agreed direction (design APPROVED 2026-08-14 → next build)
+
+> **The full approved design lives in [`FRIDAY_STEPS_1_2_DESIGN.md`](FRIDAY_STEPS_1_2_DESIGN.md)** —
+> interaction model (from the MCU), modes (Ambient/Session/Quiet), triggers
+> ("SENSEI" wake model + Caps Lock talk-toggle w/ LED + proactive nudges), the
+> full scenario table, architecture (standby process → spawn agent, mic handoff),
+> build map, and recorded decisions. Build against that doc; this section is the short form.
+
+### The vision + steps (agreed with user)
+FRIDAY feel = ambient, invisible, always there — you never open anything, you just talk.
+
+1. **Background SENSEI** — the voice agent itself runs headless at login (like the
+   HUD autostart), no terminal window; boots into quiet standby; the HUD orb is
+   the only visible surface. Foundation for everything below. **Approved — build next.**
+2. **Wake word — "SENSEI"** (custom-trained, matches her name; user rejected
+   "hey jarvis"). Local engine: openWakeWord (free, no key, CPU, small RAM —
+   preferred; Picovoice Porcupine free tier is the alternative). **Approved — build next.**
+3. **Hold-to-talk hotkey** — **chosen: Caps Lock as a talk TOGGLE, the key LED is the
+   "listening" indicator.** **Approved — build with Steps 1+2.**
+4. **Orb as the surface** — small always-on-top orb window (click-to-talk, shows
+   state) instead of a browser tab. (Future.)
+5. **Voice/brain upgrades on the NEW laptop** — jane local voice, faster
+   responses, local-LLM options so she works offline. This laptop (4 GB) stops at 4.
+
+### User decisions captured in the design
+- Wake phrase = **"SENSEI"** (name must match — "Hey Jarvis" rejected).
+- **Quiet mode** = mic fully off (crowds / don't-want-it days): "goodnight, SENSEI"
+  or hold Caps Lock ~2 s; re-enter with Caps Lock or "good morning, SENSEI".
+- Sessions stay open (no re-wake); cold-start speech gets a one-time gentle cue.
+- Autostart: standby replaces the HUD-only autostart (HUD folded in).
+- New dep for the hotkey hook (pynput or keyboard) — accepted.
+
+### Questions user asked (answered, worth remembering)
+- **Autostart runs at EVERY login** — yes, that's its job; `hud-autostart off` removes it.
+- **No internet at login?** — HUD is fully local (gray orb, system stats, memory
+  read all work offline). SENSEI needs internet for everything (Groq STT / Gemini
+  LLM / Edge TTS) — she goes quiet, never crashes. Honest cloud-design limit.
+- **"Terminal runs commands when browser opens"** — that terminal IS SENSEI
+  (LiveKit console mode = mic/speaker + logs). Expected, not a bug; Step 1 moves
+  her behind the scenes so only the orb shows.
+
+---
+
+## HUD redesign — orb + privacy + one-command start (this session)
+
+### What was built
+- **NEW `src/sensei/hud_state.py`** — tiny JSON state file (`Documents/sensei_notes/sensei_hud_state.json`) shared by the voice agent (writer) and HUD (reader). Atomic write-then-rename; deleted on session end.
+- **`src/sensei/dashboard.py` redesigned** — single centered column, big state orb on top (data-state driven), one-line status + sub-text under it, compact SYSTEM chips (CPU/RAM/DISK/BATT) below. CONVERSATION + MEMORY are **hidden by default** behind a "Show conversation & memory" reveal button (privacy) and only render while the page is open.
+  - Orb colors: idle=soft blue pulse, listening=cyan (fast pulse), thinking=amber, speaking=green (+ expanding wave ring), initializing=purple, offline=dim gray, error=red.
+  - `/api/state` now returns `agent_state` read from the state file (stale after 120s → offline, covers hard-killed consoles).
+  - NEW `start_in_thread()` — runs uvicorn in a daemon thread, auto-opens the browser after 1.5s, returns False if the port is busy (existing HUD already serving).
+- **`src/sensei/voice_agent.py`** — subscribes to LiveKit's `agent_state_changed` (states: idle/listening/thinking/speaking/initializing) and mirrors each to the state file; clears it in the `finally` block on session end.
+- **`src/sensei/__main__.py`** — one-command start: `sensei-agent console` now auto-starts the HUD thread + opens the browser before handing control to LiveKit. Opt out with `SENSEI_NO_HUD=1` or `--no-hud` (token stripped from argv so LiveKit doesn't choke on it).
+
+### Verified
+- py_compile OK on all touched modules.
+- State file write/read/clear round-trip works; `/api/state` returns agent_state (offline when absent/stale).
+- `start_in_thread()` serves the page on a free port; returns False (no crash) when the port is already in use.
+- `--no-hud` stripping doesn't break the `console` argv.
+
+### Docs updated
+- `.env.example`: `SENSEI_NO_HUD` documented.
+- `README.md`: Development section now shows `console` as the one-command start (HUD included) with standalone `dashboard` still available.
+
+## HUD Windows autostart (this session)
+
+- **NEW `src/sensei/autostart.py`** — writes `SENSEI-HUD.vbs` into the per-user
+  Windows Startup folder (`%APPDATA%\...\Startup`). The VBS runs
+  `pythonw.exe -m sensei dashboard` headless (no window) at login, so the HUD
+  is always up at http://127.0.0.1:8090; the orb stays gray until `console` runs.
+- CLI: `uv run sensei-agent hud-autostart on|off|status` (also `python -m sensei
+  hud-autostart ...`). Regenerate with `on` after moving the project folder.
+- `dashboard.start_in_thread()` now opens the browser even when the port is
+  already in use (the autostart HUD) — so `console` always lands you on the page.
+- pythonw-safety: `print()` calls in `dashboard.main()` / console HUD block are
+  guarded for `sys.stdout is None` (headless launch), and log messages are ASCII.
+
+### Next session
+1. **User live test** (autostart — they couldn't reboot today, so it's unverified until
+   their next login):
+   a. After next login the HUD should already be up on http://127.0.0.1:8090.
+   b. `uv run sensei-agent console` should say "already running - opening existing page" and pop the browser.
+   c. Watch the orb cycle: gray → purple (boot) → blue (idle) → cyan (talking) → amber (thinking) → green (speaking).
+   d. "Show conversation & memory" — personal data appears only when clicked.
+   e. `uv run sensei-agent hud-autostart off` removes the login entry (keep it ON for now).
+2. **PENDING DECISION — FRIDAY Steps 1+2** (background SENSEI + wake word): user
+   asked for the concrete design before anything is built. When they say go:
+   - Step 1: run the agent headless at login (same autostart pattern as the HUD),
+     no terminal, standby state, orb as the only surface.
+   - Step 2: local wake word "Hey SENSEI" (openWakeWord preferred — free, no key,
+     CPU-only; check RAM cost on the 4 GB machine before committing).
+   - Keep `console` mode working as-is (it's the fallback/backup).
+
+---
+
+## Dashboard v1 + STT rotation bump (earlier session)
+
+### Live test result (user, 19:07–19:09 log)
+- Memory WORKED end-to-end: "name is Joyal (J-O-Y-A-L)" + "lives in Kottayam" stored
+  and recalled (after Fix 2 let the spelling correction overwrite the wrong
+  "Joel" fact). User confirmed: "it remembered my name and spelling and where I live".
+- Thought-signature fix (previous entry) also held.
+
+### 1. Third Groq STT model (fewer deaf moments)
+- `.env` + `.env.example`: `GROQ_STT_MODELS` now
+  `whisper-large-v3,whisper-large-v3-turbo,distil-whisper-large-v3-en` — each
+  model has its own per-minute quota bucket. Verified config parses 3 models.
+
+### 2. Phase 6 — Dashboard v1 (NEW `src/sensei/dashboard.py`)
+- Local web HUD, run on demand (NOT a background service):
+  `uv run sensei-agent dashboard` (or `uv run python -m sensei dashboard`,
+  or the new `sensei-dashboard` console script) → http://127.0.0.1:8090.
+  Args: `--host` (default 127.0.0.1, local only), `--port` (default 8090;
+  8000 belongs to FastMCP SSE).
+- Panels: CONVERSATION (live turns from the memory DB — updates while SENSEI
+  talks), MEMORY (facts list w/ category tags), SYSTEM (CPU/RAM/disk/battery
+  via psutil). Dark theme, animated orb; live WebSocket events (state / conversation / memory / system pushed by the server) with a 5s HTTP fallback poll for standalone HUDs.
+  Read-only DB access (URI mode=ro); works even when SENSEI isn't running
+  (shows last session).
+- ZERO new deps: FastAPI + uvicorn already installed (transitive via fastmcp),
+  psutil is a declared dep.
+- CLI wiring — **all three forms work**: `uv run sensei-agent dashboard`
+  (routed in `run_agent` before LiveKit CLI takes over), `uv run sensei-dashboard`
+  (console script in pyproject), `python -m sensei dashboard` (subcommand).
+- **Bugs found & fixed during test:** ① the `🚀` in the startup print crashed
+  on Windows cp1252 consoles (`UnicodeEncodeError`) before uvicorn started —
+  replaced with ASCII-only output. ② `sensei-agent dashboard` originally
+  failed with "No such command" (LiveKit CLI doesn't know our subcommand) —
+  `run_agent` now routes argv[1]=="dashboard" to the dashboard, stripping the
+  token before the dashboard's own argparse (same strip added to the
+  `python -m sensei dashboard` dispatcher + `--host`/`--port` accepted there).
+- Verified: py_compile OK; live smoke test — `/api/state` returns
+  conversation/facts/system (real DB: 2 facts, 17 turns), `/` serves the page;
+  `uv run sensei-dashboard --help` works.
+
+### Docs updated
+- `SENSEI_Master_Document.md`: tech-stack table (STT 3 models; memory +
+  backend + frontend rows now Built), architecture block (memory/dashboard out
+  of "planned", wake word stays planned), Phase 3 → ✅ Built (v1), Phase 6 →
+  🚧 in progress (dashboard built), key-files table + dashboard/memory rows.
+- `README.md`: roadmap table (Phase 3 ✅, Phase 6 🚧) + dashboard command in
+  Development section.
+
+### Next session (from here, historical)
+- The v1 tweaks (auto-open browser, live speaking state) were all superseded by
+  the HUD redesign above; remaining optional: `--host 0.0.0.0` for phone access.
+3. Remaining roadmap: Phase 5 breadth (markets/GitHub/calendar), wake word,
+   internal scratchpad (Phase 4), demo video.
+
+---
+
+## Fixes applied — thought-signature crash + memory correction (this session)
+
+### Live log findings (user's paste, 19:07–19:09)
+- Clean startup (no paging error), EdgeTTS (Aria) all session, smooth. Memory
+  WORKED: "name is Joel (J-O-Y-E-L)" + "lives in Kottayam" both stored via
+  `store_memory`, tool calls visible in log. Endpointing delay now 1.0s as
+  configured. Quota guard rotated models on the frequent 429s (free tier is
+  now 5 req/min/model) — that part worked.
+- **Crash:** user corrected the name → `store_memory` skipped it as a
+  near-duplicate → then the turn died with `400 Bad Request: Function call
+  is missing a thought_signature` (position 9, function `default_api:store_memory`).
+
+### Fix 1 — Gemini 3 thought-signature crash on model rotation (`llm_guard.py`)
+- **Root cause:** Gemini 3 requires every function call replayed in a
+  conversation to carry the `thought_signature` the calling model attached
+  to it. The LiveKit google plugin stores these per-LLM-instance
+  (`google.LLM._thought_signatures`), but `QuotaGuardLLM` keeps a SEPARATE
+  `google.LLM` per model — so when a turn rotated mid-conversation (3.6-flash
+  429 → 3.5-flash), the new engine had an empty signature store and Google
+  rejected the history with the 400 above. Known Gemini 3 issue (livekit
+  agents#4767, n8n/adk threads); the trigger here is our rotation design.
+- **Fix (a):** one shared `_thought_signatures` dict is now assigned to every
+  guard engine at construction, so a signature captured on any model is
+  available to whichever model continues the turn.
+- **Fix (b):** new `_is_thought_signature_error()` classifier + `_next_available()`
+  (scan without parking). In `_QuotaGuardStream.__anext__`, a thought-signature
+  error now routes to the next model instead of crashing; if every model
+  rejects, the turn speaks the short fallback line. Models are NOT parked for
+  this error (it's context-bound, not a model fault). Quota path unchanged.
+
+### Fix 2 — corrections now overwrite, not get swallowed (`memory_store.py`)
+- **Root cause:** `add_fact` Jaccard dedupe flagged "Joel (J-O-Y-E-L)" vs
+  "Joyal (J-O-Y-A-L)" as a duplicate (shared letters j-o-y-l → 0.70, and 'a'
+  is a stopword so it never counted) and silently dropped the correction.
+  The wrong name stayed stored; the right one was lost.
+- **Fix:** `add_fact` now updates the existing fact in place when a
+  near-duplicate's TEXT DIFFERS (correction wins, category preserved unless
+  the correction names one); identical repeats still skip silently. The
+  `store_memory` tool docstring updated to match.
+
+### Verified
+- py_compile OK (llm_guard, memory_store, tools/memory).
+- Tests: correction updates in place (1 fact, new text, category kept),
+  identical repeat skips, unrelated fact stored new; guard shares ONE
+  signature store across all 3 engines (sig on engine 0 visible on engine 1);
+  thought-signature classifier; routing test — thought-sig error goes via
+  `_next_available` and the turn continues, quota error still via
+  `_pick_available` (no regression).
+
+### Next session
+1. Live test: after tools are used and a rotation happens, the turn must
+   NOT 400-crash. Say "remember, my name is Joyal J-O-Y-A-L", then ask
+   "what do you remember about me?" — SENSEI must now say **Joyal** (the
+   stored "Joel" fact will be corrected once re-stated, thanks to Fix 2).
+2. Remaining knobs: `SENSEI_EDGE_VOICE` (try `en-US-JennyNeural` if Aria
+   sounds robotic), `SENSEI_ENDPOINTING_DELAY`, 3rd Groq STT model
+   (`distil-whisper-large-v3-en`) to reduce deaf moments. ElevenLabs key
+   still rejected by the server.
+
+---
+
+## Save point — August 13, 2026 session (earlier)
+
+### Docs now match the code (source of truth = the code)
+- `SENSEI_Master_Document.md` + `README.md` updated: Gemini LLM + QuotaGuardLLM,
+  Groq Whisper rotation, 4-tier voice ladder + PocketTTS jane, memory/dashboard
+  marked planned (not built). `.sensei-rules.md` status section refreshed
+  (rate-limit fallback checkbox ticked).
+- NEW `/.env.example` (placeholders only — README's `cp .env.example .env` now works).
+- Cleanup: deleted empty junk dir `D…senseisrcsenseitools`, stale duplicate
+  `.sensei_rules.md` (underscore), and its `.gitignore` line.
+
+### Fixes applied (this session)
+1. **Mid-turn TTS crash → continue on fallback** (`tts_fallback.py`):
+   - Edge/Kokoro/Pocket SynthesizeStreams now record completed sentences into
+     a shared `progress` list (new `progress=` kwarg on their `stream()`).
+   - `FallbackSynthesizeStream._continue_on_fallback()`: on a mid-stream crash
+     after partial audio it cancels the feed task, drains remaining LLM text
+     (≤1.5s `_FALLBACK_DRAIN_TIMEOUT`), strips already-spoken sentences
+     (`_strip_spoken_prefix`), and speaks the unspoken remainder on the next
+     tier. Falls to EdgeTTS at the same 24 kHz (no pitch issue); a SAPI5
+     22 kHz tail would be slightly pitch-shifted in a rare double-failure.
+   - `_reset_pocket_after_crash()`: a crashed PocketTTS model is dropped
+     (`engine.close()`) and lazily reloaded on the next utterance (~10s once).
+2. **Endpointing** (`voice_agent.py`): `turn_handling={"endpointing": {"min_delay": 1.0}}`
+   (was 0.3s default) so SENSEI waits for the user to finish — fixes cut/merged
+   sentences. Tune via `SENSEI_ENDPOINTING_DELAY` in `.env` (try 0.7–1.5s).
+- Verified: py_compile OK (tts_fallback/voice_agent/tts_engine); smoke tests
+  passed (prefix-strip logic, progress wiring ×3 engines, foreign-engine
+  isolation, ladder stream wiring).
+
+### Resolved — voice stutter → hybrid mode (implemented this session)
+- jane decodes slower than real-time on this CPU → `flush audio emitter` +
+  `inference slower than realtime` on long replies. User decided: **use what
+  works now; design the ideal voice on the future laptop.**
+- Chosen + implemented: **hybrid** — `HybridTTS`/`HybridSynthesizeStream` in
+  `tts_fallback.py` routes each completed sentence by length: short (≤
+  `SENSEI_HYBRID_MAX_CHARS`, default 80) → jane (streaming local), long →
+  EdgeTTS (cloud, never stutters). Voice switches only at sentence boundaries.
+  Progress tracked (crash continuation still works). Preflight preloads the
+  Pocket model when HybridTTS leads.
+- **`SENSEI_TTS_ENGINE` in `.env` is now `hybrid`** (was `pocket`). To revert:
+  `pocket` = jane always, empty = EdgeTTS default ladder.
+- Verified: py_compile OK; smoke tests — routing (short→jane, long→EdgeTTS),
+  progress tracking, hybrid ladder shape (HybridTTS leads).
+
+### Live log findings (user's paste, 21:25–21:29)
+- 3+ minute session; quota guard + STT guard both worked (gemini-3.6-flash +
+  3.5-flash hit daily 20-request budgets → rotated to 3-flash-preview).
+- PocketTTS crashed once with `could not execute a primitive` (torch quantized
+  linear_dynamic — likely RAM pressure right after Chrome opened) → now handled
+  by fix 1.
+- STT misheard one utterance as Punjabi script; endpointing cut/merged turns →
+  addressed by fix 2.
+
+### Phase 3 — Memory & Context (implemented this session)
+- **NEW `src/sensei/memory_store.py`** — SQLite store at
+  `Documents/sensei_notes/sensei_memory.db` (same folder as reminders; WAL
+  mode; stdlib sqlite3 only, no new dependency):
+  - `conversation_log` table — every user/assistant turn (logged via the
+    session's `conversation_item_added` event hook in `voice_agent.py`).
+  - `facts` table — durable facts with category + usage counters; keyword
+    search (`search_facts`) with Jaccard-based near-duplicate skip; recent
+    facts; list; clear.
+  - `build_context_block()` — small prompt digest (top facts + last turns),
+    injected into the system prompt at session start; empty memory adds 0
+    tokens.
+  - Review nudge: `nudge_due()`/`mark_nudge_done()` via a `meta` table;
+    wired into the greeting (env `SENSEI_MEMORY_NUDGE_EVERY`, default 25).
+- **NEW `src/sensei/tools/memory.py`** — MCP tools: `store_memory`,
+  `search_memory`, `list_memories`, `clear_memory(confirm)` (registered in
+  `tools/__init__.py`). System prompt now tells the LLM to call
+  `store_memory()` silently for things worth remembering, `search_memory()`
+  for pre-session context, and to only list/clear on explicit ask.
+- No extra LLM quota: facts are stored via the normal tool-calling flow, no
+  separate extraction calls. No embeddings (keyword recall only, by design).
+- Verified: py_compile OK; store unit tests (log/search/dedupe/nudge/clear),
+  context block, and tool registration (46 tools) all pass.
+- TODO next session: live test — say something worth remembering, then ask
+  "what do you remember?" in a later turn.
+
+### Session outcome — low-RAM crash → guard + EdgeTTS default
+- User's live run failed to start: PocketTTS model load threw Windows
+  **os error 1455 "paging file is too small"** (machine out of memory), then
+  LiveKit's own task crashed on a 372 KiB allocation, session collapsed.
+  Root cause: 4 GB laptop + torch + ~1 GB PocketTTS + other apps = no RAM.
+- The preflight safety net worked (tier disabled, fell back) — but the load
+  attempt itself starved the machine, so the model must not even be tried.
+- **Fixed:** `_memory_ok_for_local_tts()` in `tts_fallback.py` — preflight
+  checks free RAM via `psutil` (already a dep) and skips the local model
+  entirely when free < `_LOCAL_TTS_MIN_FREE_MB` (1500 MB), marking the tier
+  broken for the session. Also guards the successful-load path unchanged.
+- **`.env`: `SENSEI_TTS_ENGINE` is now empty** (default EdgeTTS ladder — no
+  local model at startup). User chose EdgeTTS for now; jane/hybrid code is
+  intact for the future laptop (flip the env var to re-enable).
+- Verified: py_compile OK; guard tests — low-RAM skips preload + disables
+  tier, enough-RAM preloads, default ladder builds with EdgeTTS lead.
+- Note: on this machine jane needs more free RAM (close Chrome etc.) or a
+  bigger Windows pagefile; otherwise the guard keeps it off automatically.
+
+### Next session
+1. Live test `uv run sensei-agent console` (EdgeTTS default — no local
+   model): (a) startup should be clean and quick now; (b) voice = EdgeTTS
+   (Aria) — user may want to try a softer `SENSEI_EDGE_VOICE`; (c) check
+   endpointing feels natural (tune `SENSEI_ENDPOINTING_DELAY`); (d)
+   **memory** — say "remember that …", then in a later turn ask SENSEI
+   what it remembers.
+2. Optional: voice cloning from ~10s `.wav` (closest to a FRIDAY-like voice);
+   convert fake-sounddevice tests to pytest.
+3. ElevenLabs key in `.env` is rejected by the server — renew or leave disabled.
+
+---
+
+## History — earlier sessions (below)
+
+## What exists now
+
+| Path | Status | Notes |
+|---|---|---|
+| `src/sensei/tts_engine.py` | **NEW (this session)** | Standalone Kyutai PocketTTS engine — see API below |
+| `examples/tts_demo.py` | **NEW (this session)** | Run: `.venv\Scripts\python examples\tts_demo.py --voice jane --llm` |
+| `pyproject.toml` | modified (this session) | added `pocket-tts>=0.1`, `sounddevice>=0.5` |
+| `uv.lock` | updated | `uv sync` installed pocket-tts==2.1.0, torch, scipy, safetensors, … |
+
+Pre-existing uncommitted work from an earlier session (NOT ours, leave alone):
+`.gitignore`, `src/sensei/__main__.py`, `src/sensei/config.py`,
+`src/sensei/tts_fallback.py`, `src/sensei/voice_agent.py`,
+`src/sensei/llm_guard.py` (untracked). These are the 4-tier voice ladder
+(EdgeTTS → ElevenLabs → Kokoro → SAPI5) + Gemini quota guard.
+
+## tts_engine.py public API (all local/offline, CPU-only)
+
+```python
+from sensei.tts_engine import PocketTTSEngine, get_engine
+
+engine = PocketTTSEngine()      # voice="jane" default (FRIDAY-style pick)
+engine.load()                   # model loads once, stays resident (~95MB int8 + torch runtime)
+engine.speak("Good morning, boss.")
+engine.set_voice("cosette")     # instant — cached .safetensors reload
+engine.stream_llm_response(llm_text_chunks)   # sentence-level streaming
+engine.save_wav(text, "out.wav")
+```
+
+Env knobs (`.env` or shell): `SENSEI_POCKET_VOICE`, `SENSEI_POCKET_QUANTIZE`,
+`SENSEI_POCKET_LANGUAGE`, `SENSEI_POCKET_CACHE_DIR`, `SENSEI_POCKET_TEMP`,
+`SENSEI_POCKET_EOS_THRESHOLD`, `SENSEI_POCKET_PREBUFFER_MS` (250),
+`SENSEI_POCKET_LATENCY_MS` (200).
+
+## Anti-stutter design (the point of this session)
+
+Playback is **pipelined**: synthesis runs in a background thread feeding a
+bounded queue (64 chunks) while playback runs in the caller thread. The next
+sentence decodes *while* the current one plays — the structural fix for
+stammering when the local CPU decodes slower than real-time. Plus ~250ms
+prebuffer + deep ring buffer. `stream_llm_response` plays the whole reply
+through ONE audio stream (no per-sentence gaps). First audio ≈ 300–450ms.
+
+## Validated (all green, fake-sounddevice tests, no model download needed)
+
+- compile: `py_compile` OK on both new files
+- pipeline: long/short playback, pre-audio + mid-playback synthesis errors,
+  device-error path (no hang), short-utterance sentinel (was a real deadlock,
+  fixed), single-stream LLM replies, set_voice no-op + rollback
+- default voice = jane
+
+## TODO / next session plan
+
+1. **DONE — user ran the live audio test: smooth, no stutter, jane approved.**
+2. **DONE — PocketTTS wired into the LiveKit agent** (this session):
+   `PocketTTS` / `PocketChunkedStream` / `PocketSynthesizeStream` added to
+   `src/sensei/tts_fallback.py`; `build_voice_ladder()` now honours
+   `SENSEI_TTS_ENGINE=pocket` (PocketTTS leads + Kokoro skipped) and
+   `preflight_voice_ladder()` preloads the model (with safe fallback if the
+   load fails). `.env` now has `SENSEI_TTS_ENGINE=pocket`. Validated: compile
+   OK, ladder = PocketTTS → ElevenLabs → EdgeTTS → SAPI5, real synthesis OK
+   (first load ~20s, then resident). NOTE: preflight reported the ElevenLabs
+   key in `.env` is **rejected by the server** — tier auto-disabled, falls
+   back to EdgeTTS. Consider renewing it or leaving it disabled.
+3. Optional: voice cloning from a ~10s `.wav` sample (closest path to an
+   actual FRIDAY-like voice); convert fake-sounddevice tests to pytest.
+   Live test of the agent itself is still pending (launch + agents-playground).
+4. **DONE — voice polish round (this session), user is running `console` mode:**
+   - `SENSEI` pronunciation fixed: the SentencePiece tokenizer garbled the
+     word (user heard it as something else). `_normalize_speech_text()` now
+     rewrites SENSEI/SENSEI's → "sen say"/"sen say's" (word-boundary safe;
+     "sense", "senses", "sensitive" untouched). User chose the "sen-say"
+     (Japanese-style) pronunciation.
+   - **Root cause of the "voice feels off" — whole-sentence buffering:**
+     `PocketSynthesizeStream._speak` previously synthesised each sentence in
+     ONE blocking executor call and only pushed audio when it finished — the
+     log showed `tts_ttfb: 8680ms` (8.7s of silence on long replies) plus
+     repeated `flush audio emitter due to slow audio generation` while the
+     slow CPU ground through the rest. New `_pocket_stream_synthesize()`
+     async generator runs the blocking generator on a worker thread and
+     hands each decoded PCM chunk to the event loop via
+     `call_soon_threadsafe` + unbounded `asyncio.Queue`; `_speak` pushes each
+     chunk to the LiveKit emitter the moment it arrives. First chunk now
+     ≈0.47s warm (was 8.7s); audio flows continuously instead of stalling.
+     `_pocket_synthesize` (buffered) retained for the non-streaming
+     `PocketChunkedStream` path. Validated: compile OK, normalizer regressions
+     OK, streaming smoke test OK.
+   - Voice direction settled: **jane stays** (user explicitly rejected
+     EdgeTTS/Neerja as robotic). No .env changes needed this round.
+5. Known remaining nits: `inference is slower than realtime` warnings will
+   still appear on very long replies on this CPU (inherent to local
+   synthesis), but words are no longer cut off mid-sentence by emitter
+   flushes. Gemini free-tier 429 quota errors are handled by QuotaGuardLLM
+   (auto-rotates to next fallback model).
+6. **DONE — Gemini 429 fix (this session).** Root cause found via live
+   probe: the free tier is ~5 requests/min PER MODEL, and the old guard
+   rotated one-way and never came back — so a long conversation hit the
+   "burned through the budget" wall even though each model's clock resets
+   in ~60s. Rewrote `src/sensei/llm_guard.py`:
+   - Cyclic rotation: `_pick_available()` scans the chain and returns to a
+     model once its per-model cooldown expires (server retry delay floored
+     at 30s, default 60s). Models come back — no more permanent wall.
+   - Dead-model detection: 404 models are parked for the whole session
+     (monotonic max() so a later re-park can't downgrade the infinite
+     cooldown — reviewer-found bug, regression-tested).
+   - `chat()` starts on the first healthy model instead of the parked one.
+   - Fallback text now says "about a minute" (was "a few hours").
+   - `config.py` fallback chain updated to verified models (probe OK):
+     gemini-3.5-flash, gemini-3-flash-preview, gemini-3.1-flash-lite,
+     gemini-3.5-flash-lite, gemini-flash-latest. **gemini-2.5-flash was
+     dropped — it now returns 404 (dead).** Validated: compile OK, 17-unit
+     logic tests OK, dead-cooldown regression OK, real chain loads OK.
+
+7. **DONE — "back-to-back errors + deaf agent + log flood" fix (this session).**
+   User log showed the LLM guard WORKING (rotations visible: 3.6-flash →
+   3.5-flash → 3-flash-preview → 3.1-flash-lite) but the session still died
+   because **Groq STT (whisper-large-v3) hit its own 20 requests/min free
+   tier** — SENSEI went deaf, so no replies ("voice broke"). Also the
+   terminal flooded with pocket_tts decode lines + SSE pings ("endless
+   commands"). Fixed:
+   - NEW `src/sensei/stt_guard.py` — `FallbackSTT`: non-streaming `stt.STT`
+     that rotates Groq Whisper models (whisper-large-v3 ↔
+     whisper-large-v3-turbo, separate quota buckets) on 429, parking the
+     exhausted model ~60s. Implements `_recognize_impl` (base wraps with
+     retry/metrics); uses `openai.OpenAI` sync client on a dedicated
+     ThreadPoolExecutor (so STT never queues behind TTS on the shared pool);
+     empty model list raises a clear error; all-cooling cycles each model
+     once. Live-verified: BOTH models reachable with the real key.
+   - `voice_agent.py` now uses `FallbackSTT(models=cfg.groq_stt_models)`.
+   - `config.py` added `GROQ_STT_MODELS` (default
+     whisper-large-v3,whisper-large-v3-turbo).
+   - `__main__.py` quiets pocket_tts/sse_starlette/mcp.server → WARNING and
+     livekit.agents.inference → ERROR (kills the console flood).
+   - `llm_guard.py`: **daily-quota detection** — the 3.6-flash error in the
+     user's log was a *daily* limit (quotaId …PerDay…, limit 20); the guard
+     was parking it only ~30s and retrying all day, burning requests. Such
+     models are now parked for the session (like 404s). Retry-delay regex
+     widened to also match Groq's "try again in Xs".
+   - Reviewer feedback all applied (empty-models guard, all-cooling cycle,
+     daily-quota park, dedicated executor, constant reuse). Validated:
+     compile OK, 12 unit checks OK, daily/per-minute classification OK,
+     real 2-model STT smoke OK.
+
+## Live audio test (do this now)
+
+```bash
+.venv\Scripts\python examples\tts_demo.py --voice jane --llm
+```
+
+Type a prompt, hear SENSEI reply. Type `quit` to exit. **Bring back next
+session:** ① smooth or still stuttery? ② first-audio feel (snappy/sluggish)?
+③ voice pick confirmed (jane)? ④ any console warnings/errors? ⑤ paste the
+console output if anything looks off.

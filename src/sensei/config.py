@@ -176,6 +176,27 @@ class Config:
         default_factory=lambda: float(_optional("SENSEI_QUIET_HOLD_SECONDS", "2.0") or 2.0)
     )
 
+    # --- OpenRouter (optional — free cloud LLM fallback) ---
+    openrouter_api_key: str = field(default_factory=lambda: _optional("OPENROUTER_API_KEY", ""))
+    # Primary free model — use the :free suffix for zero-cost models.
+    # Full catalog at https://openrouter.ai/collections/free-models
+    openrouter_model: str = field(
+        default_factory=lambda: _optional("OPENROUTER_MODEL", "openai/gpt-oss-20b:free")
+    )
+    # Comma-separated fallback models — rotated on 429 like Gemini/Groq.
+    openrouter_fallback_models: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            m.strip()
+            for m in _optional(
+                "OPENROUTER_FALLBACK_MODELS",
+                "nvidia/nemotron-3-nano-30b-a3b:free,"
+                "nvidia/nemotron-nano-9b-v2:free,"
+                "google/gemma-4-26b-a4b-it:free",
+            ).split(",")
+            if m.strip()
+        )
+    )
+
     # --- Optional / future ---
     google_tts_credentials: str = field(default_factory=lambda: _optional("GOOGLE_TTS_CREDENTIALS"))
     livekit_ws_url: str = field(default_factory=lambda: _optional("LIVEKIT_WS_URL", ""))

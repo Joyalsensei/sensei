@@ -1,0 +1,127 @@
+# SENSEI — Future Plans & Critical Breakage Analysis
+
+> Save point: August 14, 2026. Written after FRIDAY Steps 1+2 shipped (standby + wake
+> word + Caps Lock) and the HUD upgrade round. This document is the thinking; the code
+> is the source of truth.
+
+---
+
+## 1. "Our own way" — the principles that make SENSEI SENSEI
+
+Most voice assistants are chatboxes with a mic. SENSEI is *FRIDAY*: a quiet presence,
+not a service to summon. Every future feature should pass these tests:
+
+1. **Invisible until needed.** No wake-word ceremony, no "Hey" prefix ceremony, no
+   opening apps. The orb is the whole UI. If a feature requires the user to *do*
+   something first, it's probably wrong (Caps Lock is the only exception — it's the
+   emergency trigger).
+2. **She speaks first.** Proactive nudges (reminders, watchlist, memory review) are
+   half the personality. The next step is ambient voice — she *talks* in standby when
+   something matters, instead of only glowing.
+3. **Local and free by default.** Every cloud service is a subscription, a rate limit,
+   and a privacy leak. The pipeline is cloud-heavy today (Groq STT, Gemini LLM, Edge
+   TTS) because a 4 GB laptop can't do better — but every layer should have a *local*
+   fallback or an upgrade path on better hardware. Wake word is already local. TTS has
+   local tiers (jane/Kokoro/SAPI5). STT and the brain are the next targets.
+4. **Failure is a state, not a crash.** SENSEI should degrade (say something, show an
+   error color, fall back a tier) rather than die. That's why the quota guards, the
+   voice ladder, and the standby error state exist. Keep hardening this.
+5. **Privacy is a mode.** Quiet mode exists. Memory is local SQLite. The HUD hides
+   personal data behind a click. Keep it that way.
+
+---
+
+## 2. Roadmap — near / medium / far
+
+### Near (this laptop, ~weeks)
+
+| Idea | Why | Notes |
+|---|---|---|
+| **Wake-model helper script** | The only missing piece of Steps 1+2 is the trained "SENSEI" model — a script that records ~15 × 3 s samples and opens the openWakeWord Colab with them pre-loaded makes it a 30-minute job instead of a chore | `examples/record_wake_samples.py`; document phonetic spelling + noise variation tips |
+| **Wake-word tuning UI knob** | Threshold lives in `.env`; a HUD chip or `standby --threshold` would let live-tuning without restarts | openWakeWord default 0.5; custom models often want 0.3–0.6 |
+| **Ambient proactive voice** | When something matters (reminder fires, watchlist moved, memory review due) and she's in ambient, speak up instead of only glowing | Needs mic handoff (speak, then re-listen) + a speak-while-standby path; Step 5 in the design doc |
+| **Always-on-top orb window** | Browser tab → tiny frameless always-on-top orb window (click-to-talk) | Design doc Step 4; pywebview or a small Tkinter/pygame orb |
+| **Audio device-change resilience** | Bluetooth/headphone swaps break the wake listener silently | Re-open the mic on device-change events (sounddevice's callback error → retry loop) |
+| **Session continuity** | "goodbye, boss" / "goodnight, SENSEI" actually ends or quiets the session (today: silence timeout + Caps Lock only) | Have the agent write a session-end reason to the state file that the standby reads |
+
+### Medium (new laptop, RAM/GPU available)
+
+| Idea | Why | Notes |
+|---|---|---|
+| **Local STT fallback (faster-whisper)** | Groq 429s = deaf moments; a local tiny/base Whisper catches them | Research: Whisper tiny runs near-real-time on modest CPUs (Raspberry Pi 5 does it); keep Groq primary, local as the deaf-proof tier |
+| **Local LLM (Ollama + gemma-3-4b / phi-4-mini)** | Offline mode: no internet → she still works, silently degraded | Swap the LLM behind the same guard interface; QuotaGuardLLM could include a "local" engine as the final fallback |
+| **Piper TTS** | A real CPU-light neural voice alternative to EdgeTTS (20+ voices, ~200 MB) | jane (PocketTTS) is RAM-hungry (~1 GB); Piper is the light local tier |
+| **Semantic memory (ChromaDB / sqlite-vec)** | Keyword recall is deliberately basic; vector search when RAM allows | sqlite-vec keeps it a single file; gate behind a free-RAM check like the TTS guard |
+| **Voice cloning** | A ~10 s sample → FRIDAY-like voice; closest thing to the real thing | ElevenLabs cloning or local (Coqui/Piper fine-tune) — revisit on new hardware |
+
+### Far (vision)
+
+- **Always-on device**: a Raspberry Pi 5 / N100 "SENSEI puck" in the room; this laptop's
+  standby becomes the dev/test harness.
+- **Vision**: screen-reading, camera glance ("what am I looking at?").
+- **Smart home**: lights, AC, TV — via the same MCP tool pattern (local, not cloud).
+- **Multi-language**: Piper + faster-whisper multilingual → Hindi/Malayalam/English mix
+  (Kottayam household — she should handle Malayalam eventually).
+- **Realtime + better interruption**: turn detection is already there; adaptive
+  barge-in and speaker identity ("that was the TV") are the polish layer.
+
+---
+
+## 3. What could BREAK SENSEI — ranked, with fixes
+
+Each row: the thing, why it happens, what the user sees, and the fix (status).
+
+| # | Risk | What breaks | Fix (status) |
+|---|---|---|---|
+| 1 | **Gemini free-tier quota exhausted** (5 req/min/model; daily budgets) | Every model 429s/503s → she says the fallback line or the turn dies | `QuotaGuardLLM` rotates + parks (done). **Next:** a startup *probe* that pings each model once and logs/parked dead ones, so a renamed/removed model (like gemini-2.5-flash) is found at boot, not mid-conversation |
+| 2 | **Groq STT quota exhausted** | SENSEI goes deaf mid-conversation (happened live) | `FallbackSTT` rotates 3 models (done). **Next:** local faster-whisper as the final fallback; STT cache for repeated phrases |
+| 3 | **Gemini 503 "high demand"** (transient) | Turn crashes, corrections lost (happened live — ate the name fix) | Fixed: 503s now rotate like 429s (done 2026-08-14). **Watch:** if 503s get *frequent*, add a small backoff before retrying the chain |
+| 4 | **Mic contention / exclusive mode** | Wake word can't open the mic, or the agent grabs it while standby listens | Standby releases the mic before spawning (done). **Next:** detect device-change/error in `WakeWordListener` → auto-retry with backoff; document "disable exclusive mode" in the mic's Windows properties if conflicts persist (Microsoft's own guidance) |
+| 5 | **Agent crashes silently** (headless spawn) | She never wakes; standby returns to ambient with no feedback | Fixed: agent output → `Documents/sensei_notes/sensei_agent.log`; a crash (nonzero exit < 20 s) flips the orb to red error for 10 s (done 2026-08-14) |
+| 6 | **RAM exhaustion on the 4 GB laptop** (torch/PocketTTS/Chrome) | os error 1455 "paging file too small", hard crashes (happened live) | TTS RAM guard skips local models under 1.5 GB free (done). **Next:** a global memory watch that closes the HUD's heavy panels / warns before Chrome eats everything; never *load* jane at boot |
+| 7 | **Model renamed/removed server-side** (gemini-2.5-flash → 404) | One rotation slot wasted; if the PRIMARY dies, the chain starts one down | Guard parks 404s for the session (done). **Next:** the boot probe from #1 + a note in `.env.example` when the default chain changes |
+| 8 | **Dashboard WebSocket zombie** (dead socket, endless warnings) | Page goes blank; terminal floods | Fixed (receive-loop teardown, done 2026-08-14). Regression risk low — the receive loop is structural |
+| 9 | **Caps Lock fights the user** (LED forced via injected keybd_event) | Typing in caps while a session is active; feedback loop risk | Guarded (done). **Next:** only force the LED at session start/end (already), and consider a `keyboard`-lib suppression experiment — if it misbehaves, revert |
+| 10 | **Standby double-starts** (old HUD VBS + new standby VBS) | Two processes on port 8090, split connections | `hud-autostart on` removes the legacy VBS (done); `start_in_thread` refuses a second bind (done). **Next:** standby should also verify it's the only instance (a lock file) before hosting the HUD |
+| 11 | **openWakeWord model missing** | Wake-by-name silently off — user thinks she's broken | Graceful log + Caps Lock fallback (done). **Next:** the HUD's ambient sub-text should say "wake word off — no model" so it's visible, not just in logs |
+| 12 | **Idle watchdog ends a session mid-thought** | 5 min silence kills the session (user stepped away, reading) | Configurable (`SENSEI_SESSION_IDLE_MINUTES`, default 5) (done). **Next:** extend on detected *output* activity (she just spoke) and pause during long tool calls |
+| 13 | **Memory DB corruption / growth** | SQLite WAL grows; facts drift | WAL + single-file store (done). **Next:** periodic `VACUUM` when the file passes a size, and a `clear_memory`-style "compact" tool |
+| 14 | **Windows updates / audio stack changes** | sounddevice device indexes change → wake listener binds the wrong device | `SENSEI_WAKE_DEVICE` allows a name fragment (done). **Next:** default to the system default input (already) and log the actual device name at boot |
+| 15 | **LiveKit console headless** (spawned under pythonw) | The hidden agent might need a console for its TUI — unverified end-to-end | Routing verified; the crash-window + log (fix #5) makes a failure visible. **Next:** one real live wake-cycle test on this machine; if the TUI chokes headless, spawn `python.exe` with a hidden window instead |
+
+---
+
+## 4. Keep-it-smooth checklist (recurring)
+
+- **Every session, from the live log:** look for 429/503/404, deaf moments, TTS tier
+  drops, WER/crash traces. The guards should be *noisy in logs, silent to the user*.
+- **Before any cloud-model change** (Gemini chain, Groq models): run the boot probe /
+  one live request — a renamed model costs a whole rotation slot.
+- **After Windows updates:** re-check the mic device name, the autostart VBS (project
+  moved? regenerate with `hud-autostart on`), and that the standby still boots.
+- **RAM watch:** if the 4 GB laptop starts erroring again, the first suspect is
+  concurrent local models — the TTS guard is the model; extend it if needed.
+- **The 5-second rule:** if a feature needs the user to wait >5 s without the orb
+  showing *something*, it's broken. The orb is the progress bar.
+
+---
+
+## 5. Ideas from the wider world (researched 2026-08-14, filtered to fit)
+
+- **openWakeWord** — default 0.5 threshold is for the *bundled* models; custom models
+  need per-model tuning (0.3–0.6). Training tips from the Home Assistant community:
+  phonetic spelling in the Colab, vary pitch/noise in the samples, and test with the
+  TV on. The audio chunk cadence matters (80 ms frames; some report 1820-sample chunks
+  work better for custom models — worth one experiment if false wakes annoy).
+- **Windows audio exclusivity** — Microsoft: release the device promptly when not
+  needed (we do) and offer a shared-mode fallback. If "microphone already in use"
+  errors ever appear, the fix is unchecking "allow applications to take exclusive
+  control" on the mic's Advanced properties.
+- **The local stack (Raspberry Pi / N100 world)** — faster-whisper (tiny/base) +
+  Ollama (gemma-3-4b) + Piper is the proven 2026 offline recipe; Piper specifically is
+  the best RAM/quality trade for a local voice. Everything maps onto SENSEI's ladder
+  architecture as extra fallback tiers.
+- **Wake-word as a *verifier*, not a gate** — Porcupine-class engines brag about <1
+  false accept / 10 h; openWakeWord is good but not that good. If false wakes ever
+  annoy: two-stage detection (wake word → cheap speech gate → only then wake the
+  agent), which the design doc already lists as a future option.

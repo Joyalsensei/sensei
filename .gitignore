@@ -21,5 +21,14 @@ Thumbs.db
 *.swo
 
 # Agent rules
-.sensei_rules.md
 .aider*
+
+# Local models (Kokoro ONNX + espeak-ng) and voice sample clips
+models/
+voice_samples/
+
+# Unrelated experiment artifacts (Claude Code "hive" agents + state dumps)
+hive/
+roster.json
+roster-backups/
+jane.txt
