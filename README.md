@@ -10,7 +10,7 @@ SENSEI is a real-time voice assistant that runs on your local machine. Speak nat
 
 - **🎤 Real-time voice conversation** — mic in, voice out, sub-second latency
 - **🧠 LLM-powered reasoning** — Gemini (gemini-3.6-flash) with automatic fallback rotation across a 6-model chain + **Groq Llama** as a cross-provider fallback when Gemini quota runs out; reasons silently before answering (native thinking, never spoken), and the HUD can stream that reasoning live via an opt-in "Show reasoning" panel
-- **🔧 Tool calling** — SENSEI can run ~40 tools (weather, news, stocks, browser tabs, system control, reminders, and more)
+- **🔧 Tool calling** — SENSEI can run 55 tools (weather, news, stocks & market summaries, GitHub, browser tabs, system control, reminders, memory, session control, and more)
 - **🗣️ Never silent TTS** — a 4-tier voice ladder (EdgeTTS → ElevenLabs → Kokoro → SAPI5) falls back automatically; optionally driven by a local neural voice, **jane**, via PocketTTS
 - **👂 Deaf-proof STT** — Groq Whisper rotates between whisper-large-v3 and whisper-large-v3-turbo when one hits its rate limit
 - **🎯 Interruption support** — speak while SENSEI is talking to cut in
@@ -100,7 +100,7 @@ Mic → LiveKit (WebRTC) → Silero VAD → Groq Whisper STT → LLM chain → T
                           ┌──────────────────────────────────────────────────────────────┘
                           │
                     FastMCP Server
-                 (~40 tools, in-process)
+                 (55 tools, in-process)
 ```
 
 - **STT:** Groq Whisper with model rotation (`stt_guard.py`) — rotates on 429
