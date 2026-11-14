@@ -6,6 +6,9 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
 
+/** One fact waiting to be pushed to the PC, with the outbox row that carries it. */
+data class PendingPush(val outboxId: Long, val text: String, val createdAt: Long)
+
 /**
  * Phone-side memory.
  *
@@ -13,9 +16,12 @@ import org.json.JSONObject
  *
  * - `memories` is what the phone brain reads and writes.
  * - `outbox` is an append-only journal. Every write also lands here with the
- *   memory marked `synced = 0`; Phase 5 flushes the journal to the PC and
- *   flips the flag. Keeping the journal now means no write is lost when sync
- *   is added later, and there is nothing to migrate.
+ *   memory marked `synced = 0`, and a row leaves the journal only after the
+ *   PC confirms it stored the fact — so a dead network, a sleeping laptop or
+ *   a dropped connection loses nothing.
+ *
+ * Pulled facts (saved on the PC) are inserted with `synced = 1` and never
+ * journalled, which is what stops them echoing back up on the next sync.
  */
 class MemoryStore(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
@@ -96,9 +102,99 @@ class MemoryStore(context: Context) :
         return out
     }
 
-    /** How many writes are waiting for the PC (Phase 5 uses this). */
+    /** How many writes are waiting for the PC. */
     fun pendingSyncCount(): Int {
         readableDatabase.rawQuery("SELECT COUNT(*) FROM outbox", null).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getInt(0) else 0
+        }
+    }
+
+    /** The queue, oldest first, ready to POST to the PC. */
+    fun pendingPushes(limit: Int = 200): List<PendingPush> {
+        val out = mutableListOf<PendingPush>()
+        readableDatabase.rawQuery(
+            "SELECT id, payload, created_at FROM outbox ORDER BY id LIMIT ?",
+            arrayOf(limit.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val payload = cursor.getString(1)
+                val text = try {
+                    JSONObject(payload).optString("text")
+                } catch (e: Exception) {
+                    ""
+                }
+                if (text.isNotBlank()) {
+                    out += PendingPush(cursor.getLong(0), text, cursor.getLong(2))
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Drop pushes the PC confirmed it stored, and mark the matching memories
+     * as synced. Only called after a successful response — anything left in
+     * the outbox is retried on the next sync.
+     */
+    fun ackPushes(pushes: List<PendingPush>) {
+        if (pushes.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (push in pushes) {
+                db.delete("outbox", "id = ?", arrayOf(push.outboxId.toString()))
+                db.execSQL(
+                    "UPDATE memories SET synced = 1 WHERE text = ?",
+                    arrayOf(push.text),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Insert facts that came down from the PC. Facts already held here are
+     * skipped, and pulled rows are staged as `synced = 1` so they are never
+     * pushed back. Returns how many were new.
+     */
+    fun mergePulled(texts: List<String>): Int {
+        if (texts.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        val db = writableDatabase
+        var added = 0
+        db.beginTransaction()
+        try {
+            for (raw in texts) {
+                val text = raw.trim()
+                if (text.isEmpty()) continue
+                val exists = db.rawQuery(
+                    "SELECT 1 FROM memories WHERE text = ? LIMIT 1",
+                    arrayOf(text),
+                ).use { it.moveToFirst() }
+                if (exists) continue
+                db.insert(
+                    "memories",
+                    null,
+                    ContentValues().apply {
+                        put("text", text)
+                        put("created_at", now)
+                        put("synced", 1)
+                    },
+                )
+                added++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return added
+    }
+
+    /** How many facts this phone knows about, pulled ones included. */
+    fun countMemories(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM memories", null).use { cursor ->
             return if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
     }

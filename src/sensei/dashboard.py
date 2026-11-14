@@ -46,9 +46,13 @@ watching a separate agent process, the page keeps a slow 5 s fallback poll of
 ``/api/state`` so it still sees file-based state changes.
 
 Deliberately lightweight: FastAPI + uvicorn are already installed (transitive
-deps of fastmcp); the memory DB is opened read-only. Run with ``--port`` to
-change the port (default 8090 — 8000 belongs to the FastMCP server) and
-``--host`` to bind elsewhere (default 127.0.0.1 — local only).
+deps of fastmcp). The HUD views keep the memory DB read-only; the single
+exception is ``/phone/sync``, which merges facts saved on the phone and is the
+only endpoint here allowed to write. Run with ``--port`` to change the port
+(default 8090 — 8000 belongs to the FastMCP server) and ``--host`` to bind
+elsewhere. The bind address defaults to 127.0.0.1 (local only) unless
+``SENSEI_PHONE_TOKEN`` is set — then the phone is expected to connect over the
+tailnet and the HUD binds 0.0.0.0 (``SENSEI_DASHBOARD_HOST`` overrides).
 """
 
 from __future__ import annotations
@@ -67,16 +71,22 @@ from pathlib import Path
 from typing import Any
 
 import psutil
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse
 
 from sensei import hud_state
-from sensei.memory_store import _DB_PATH
+from sensei.memory_store import _DB_PATH, add_fact, count_facts, list_facts
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_HOST = "127.0.0.1"
 _DEFAULT_PORT = 8090
+# Phone memory sync. The phone keeps its own SQLite memory plus an append-only
+# outbox; on the tailnet it POSTs the outbox here and pulls the canonical fact
+# list back. Everything under /phone needs this shared token, so a dashboard
+# only ever reaches the phone when SENSEI_PHONE_TOKEN is set.
+_PHONE_TOKEN_ENV = "SENSEI_PHONE_TOKEN"
+_PHONE_MAX_PUSHES = 500
 # After this long without a heartbeat the state file is treated as stale —
 # covers a hard-killed console where the "session ended" cleanup never ran.
 _STALE_AFTER_S = 120
@@ -411,7 +421,81 @@ async def api_command(request: Request) -> dict[str, Any]:
     )
 
 
-# ── Live WebSocket stream ────────────────────────────────────────────────────
+# ── Phone memory sync ────────────────────────────────────────────────────────
+# The phone is authoritative for nothing here: it just hands over what it saved
+# and receives the laptop's canonical list. Merging goes through add_fact(), so
+# the phone inherits the same dedupe/correction rules the voice agent gets —
+# a fact saved on the phone and the same fact on the PC collapse into one.
+# The fact store is a normal read-write connection here (unlike the read-only
+# HUD views above), because this is the one place sync is allowed to write.
+
+def _phone_token() -> str:
+    return os.environ.get(_PHONE_TOKEN_ENV, "").strip()
+
+
+def _require_phone(request: Request) -> None:
+    """Refuse the phone surface unless a token is configured and matched."""
+    expected = _phone_token()
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Phone sync is off: set {_PHONE_TOKEN_ENV} in .env on the PC.",
+        )
+    if request.headers.get("x-sensei-token", "").strip() != expected:
+        raise HTTPException(status_code=401, detail="Bad token.")
+
+
+@app.get("/phone/health")
+def phone_health(request: Request) -> dict[str, Any]:
+    """Tiny handshake so the phone can report "PC reachable" honestly."""
+    _require_phone(request)
+    return {"ok": True, "name": "PC", "facts": count_facts()}
+
+
+@app.post("/phone/sync")
+async def phone_sync(request: Request) -> dict[str, Any]:
+    """Merge facts saved on the phone, then return the canonical list.
+
+    Body: ``{"pushes": [{"text": ..., "created_at": ...}, ...]}``.
+    A push that fails to merge is reported back rather than silently dropped,
+    so the phone can keep it in its outbox and retry next time.
+    """
+    _require_phone(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    pushes = body.get("pushes") if isinstance(body, dict) else None
+    if not isinstance(pushes, list):
+        pushes = []
+
+    accepted: list[str] = []
+    rejected: list[str] = []
+    for item in pushes[:_PHONE_MAX_PUSHES]:
+        if isinstance(item, str):
+            text = item.strip()
+        elif isinstance(item, dict):
+            text = str(item.get("text") or "").strip()
+        else:
+            text = ""
+        if not text:
+            continue
+        try:
+            add_fact(text, trust="explicit")
+            accepted.append(text)
+        except Exception:
+            logger.warning("Phone sync: couldn't merge %r", text[:80], exc_info=True)
+            rejected.append(text)
+
+    facts = [f["text"] for f in list_facts() if f.get("text")]
+    if accepted:
+        logger.info("Phone sync: merged %s fact(s) from the phone", len(accepted))
+    return {
+        "ok": True,
+        "npushed": len(accepted),
+        "rejected": rejected,
+        "facts": facts,
+    }
 # Every connection gets an asyncio.Queue fed from the hud_state in-process
 # event bus (published by the voice agent on any thread — hence
 # call_soon_threadsafe). While nothing is happening the endpoint pushes a
@@ -630,11 +714,16 @@ def _kill_stale_hud(host: str, port: int) -> bool:
     return _port_free(host, port)
 
 
+def _browse_host(host: str) -> str:
+    """0.0.0.0 is a bind address, not something a browser can open."""
+    return "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+
+
 def _open_browser(host: str, port: int) -> None:
     try:
         import webbrowser
 
-        webbrowser.open(f"http://{host}:{port}")
+        webbrowser.open(f"http://{_browse_host(host)}:{port}")
     except Exception:
         pass
 
@@ -650,15 +739,28 @@ def _open_browser_when_ready(host: str, port: int, timeout: float = 10.0) -> Non
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            urllib.request.urlopen(f"http://{host}:{port}/api/state", timeout=1)
+            urllib.request.urlopen(f"http://{_browse_host(host)}:{port}/api/state", timeout=1)
             break  # server responded — open now
         except Exception:
             time.sleep(0.2)
     _open_browser(host, port)
 
 
+def default_host() -> str:
+    """Bind address for a HUD started without an explicit host.
+
+    A configured phone token means the phone is expected to reach this HUD
+    over the tailnet, so bind every interface; otherwise stay on localhost.
+    ``SENSEI_DASHBOARD_HOST`` overrides both.
+    """
+    explicit = os.environ.get("SENSEI_DASHBOARD_HOST", "").strip()
+    if explicit:
+        return explicit
+    return _DEFAULT_HOST if not _phone_token() else "0.0.0.0"
+
+
 def start_in_thread(
-    host: str = _DEFAULT_HOST,
+    host: str | None = None,
     port: int = _DEFAULT_PORT,
     open_browser: bool = True,
 ) -> bool:
@@ -679,6 +781,7 @@ def start_in_thread(
     except Exception:
         pass
 
+    host = host or default_host()
     if not _port_free(host, port):
         # Port occupied — try to kill the stale process first
         if _kill_stale_hud(host, port):
@@ -706,9 +809,10 @@ def start_in_thread(
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="sensei-dashboard", description="SENSEI HUD")
-    parser.add_argument("--host", default=_DEFAULT_HOST, help=f"bind address (default {_DEFAULT_HOST})")
+    parser.add_argument("--host", default=None, help=f"bind address (default {_DEFAULT_HOST})")
     parser.add_argument("--port", type=int, default=_DEFAULT_PORT, help=f"port (default {_DEFAULT_PORT})")
     args = parser.parse_args()
+    args.host = args.host or default_host()
 
     # If a HUD is already serving this port (e.g. the Windows autostart from
     # login), don't try to bind again. On Windows SO_REUSEADDR lets a second

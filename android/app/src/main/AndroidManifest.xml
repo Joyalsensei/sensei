@@ -12,11 +12,14 @@
         </intent>
     </queries>
 
+    <!-- The laptop is reached over the tailnet at http://100.x.y.z:8090, so
+         plain HTTP has to be allowed for that host; Gemini stays on HTTPS. -->
     <application
         android:allowBackup="false"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.SenseiPhone">
+        android:theme="@style/Theme.SenseiPhone"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"

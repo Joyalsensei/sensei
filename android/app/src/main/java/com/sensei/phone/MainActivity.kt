@@ -4,10 +4,12 @@ import android.Manifest
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.text.InputType
 import android.text.method.ScrollingMovementMethod
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -20,14 +22,21 @@ import com.sensei.phone.brain.PhoneBrain
 import com.sensei.phone.brain.ToolRegistry
 import com.sensei.phone.databinding.ActivityMainBinding
 import com.sensei.phone.memory.MemoryStore
+import com.sensei.phone.sync.SyncClient
 import com.sensei.phone.voice.PhoneVoice
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Phase 2: one screen, one brain.
  *
  * The phone does STT and TTS, sends only text to Gemini, and runs tools
- * locally. The mode chip is always PHONE — the PC relay arrives in Phase 5.
+ * locally. The mode chip is always PHONE — the PC relay is a later phase.
+ *
+ * Memory, though, is already shared: when the laptop is reachable (it gets a
+ * tailnet address, so this works on mobile data too) the phone pushes what it
+ * saved and pulls the laptop's facts, throttled and never blocking a turn.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -36,9 +45,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var memory: MemoryStore
     private lateinit var registry: ToolRegistry
     private lateinit var voice: PhoneVoice
+    private val syncClient = SyncClient()
 
     private var brain: PhoneBrain? = null
     private var busy = false
+    private var syncing = false
+    private var lastSyncAt = 0L
+    private var lastSyncError = ""
     private val transcript = StringBuilder()
 
     private val micPermission =
@@ -69,6 +82,15 @@ class MainActivity : AppCompatActivity() {
 
         appendLine("SENSEI", "Ready. Tap Talk and speak, or type below.")
         setStatus("Ready")
+        updateSyncButton()
+        syncNow(force = true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Returning to the app is the natural moment to catch up; the throttle
+        // keeps a brief app-switch from hammering the laptop.
+        syncNow(force = false)
     }
 
     private fun wireVoice() {
@@ -112,6 +134,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.keyButton.setOnClickListener { showKeyDialog() }
+
+        binding.syncButton.setOnClickListener {
+            if (pcUrl().isEmpty() || pcToken().isEmpty()) showPcDialog() else syncNow(force = true)
+        }
+        binding.syncButton.setOnLongClickListener {
+            showPcDialog()
+            true
+        }
     }
 
     private fun submitTyped() {
@@ -159,8 +189,103 @@ class MainActivity : AppCompatActivity() {
                 setStatus("Ready")
             } finally {
                 busy = false
+                // A turn may have saved a fact — ship it while the app is warm.
+                // Throttled, so this is at most one request a minute.
+                syncNow(force = false)
             }
         }
+    }
+
+    // ── Memory sync with the laptop ──────────────────────────────────────────
+
+    private fun syncNow(force: Boolean) {
+        val url = pcUrl()
+        val token = pcToken()
+        if (url.isEmpty() || token.isEmpty() || syncing) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSyncAt < SYNC_INTERVAL_MS) return
+        lastSyncAt = now
+        syncing = true
+        updateSyncButton()
+
+        lifecycleScope.launch {
+            try {
+                val pushes = withContext(Dispatchers.IO) { memory.pendingPushes() }
+                val result = syncClient.sync(url, token, pushes)
+                val sent = pushes.filterNot { result.rejected.contains(it.text) }
+                val pulled = withContext(Dispatchers.IO) {
+                    memory.ackPushes(sent)
+                    memory.mergePulled(result.facts)
+                }
+                lastSyncError = ""
+                if (!busy) {
+                    setStatus(
+                        "Synced with laptop — ${sent.size} sent, $pulled new, " +
+                            "${memory.countMemories()} facts",
+                    )
+                }
+            } catch (e: Exception) {
+                lastSyncError = e.message ?: "Laptop unreachable"
+                if (!busy) {
+                    setStatus("$lastSyncError · ${memory.pendingSyncCount()} unsent")
+                }
+            } finally {
+                syncing = false
+                updateSyncButton()
+            }
+        }
+    }
+
+    /** The button doubles as the queue indicator, so unsent facts are visible. */
+    private fun updateSyncButton() {
+        binding.syncButton.text = when {
+            syncing -> "…"
+            pcUrl().isEmpty() || pcToken().isEmpty() -> "Sync"
+            else -> {
+                val pending = memory.pendingSyncCount()
+                if (pending > 0) "Sync $pending" else "Sync"
+            }
+        }
+    }
+
+    private fun showPcDialog() {
+        val urlInput = EditText(this).apply {
+            hint = "100.x.y.z (laptop's Tailscale address)"
+            setText(pcUrl())
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val tokenInput = EditText(this).apply {
+            hint = "Token from the laptop"
+            setText(pcToken())
+            setSingleLine()
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, 0)
+            addView(urlInput)
+            addView(tokenInput)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Laptop memory sync")
+            .setMessage(
+                "Address of the laptop over Tailscale, and the SENSEI_PHONE_TOKEN " +
+                    "from its .env. Both stay on this phone. Hold Sync to change this later.",
+            )
+            .setView(layout)
+            .setPositiveButton("Save & sync") { _, _ ->
+                prefs.edit()
+                    .putString(KEY_PC_URL, urlInput.text.toString().trim())
+                    .putString(KEY_PC_TOKEN, tokenInput.text.toString().trim())
+                    .apply()
+                lastSyncAt = 0
+                updateSyncButton()
+                syncNow(force = true)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun rebuildBrain() {
@@ -191,6 +316,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun apiKey(): String = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
 
+    private fun pcUrl(): String = prefs.getString(KEY_PC_URL, "").orEmpty().trim()
+
+    private fun pcToken(): String = prefs.getString(KEY_PC_TOKEN, "").orEmpty().trim()
+
     private fun appendLine(speaker: String, text: String) {
         if (transcript.isNotEmpty()) transcript.append('\n')
         transcript.append(speaker).append(": ").append(text)
@@ -215,5 +344,9 @@ class MainActivity : AppCompatActivity() {
     private companion object {
         const val PREFS = "sensei"
         const val KEY_API_KEY = "gemini_api_key"
+        const val KEY_PC_URL = "pc_url"
+        const val KEY_PC_TOKEN = "pc_token"
+        // At most one sync a minute unless the user taps the button.
+        const val SYNC_INTERVAL_MS = 60_000L
     }
 }
