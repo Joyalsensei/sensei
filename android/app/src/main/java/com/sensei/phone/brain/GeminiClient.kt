@@ -89,7 +89,7 @@ class GeminiClient(private val apiKey: String) {
             http.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val message = "HTTP ${response.code}: ${raw.take(300)}"
+                    val message = "HTTP ${response.code}: ${errorText(raw)}"
                     if (response.code in RETRYABLE) Attempt.Retryable(message)
                     else Attempt.Fatal(message)
                 } else {
@@ -99,6 +99,16 @@ class GeminiClient(private val apiKey: String) {
         } catch (e: IOException) {
             Attempt.Retryable("network: ${e.message}")
         }
+    }
+
+    /** Google's error bodies carry a human sentence in error.message; the rest is noise. */
+    private fun errorText(raw: String): String {
+        val message = try {
+            JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
+        } catch (e: Exception) {
+            ""
+        }
+        return (message.takeIf { it.isNotBlank() } ?: raw).take(200)
     }
 
     private fun parse(raw: String): ModelReply {
@@ -147,9 +157,15 @@ class GeminiClient(private val apiKey: String) {
     private companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
-        // First that works wins. 2.5-flash is the current free-tier workhorse;
-        // 2.0-flash is the fallback if the key/region doesn't have 2.5.
-        private val MODELS = listOf("gemini-2.5-flash", "gemini-2.0-flash")
+        // First that works wins. "-latest" is an alias Google repoints, so it
+        // survives model retirements; the dated ones below cover keys/projects
+        // where the alias isn't enabled yet.
+        private val MODELS = listOf(
+            "gemini-flash-latest",
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-2.5-flash",
+        )
 
         private val RETRYABLE = setOf(404, 429, 500, 502, 503, 504)
     }
