@@ -76,11 +76,13 @@ class Standby:
             cfg.sensei_session_idle_minutes if idle_minutes is None else idle_minutes
         )
         self._no_hud = no_hud
-        # Overridable for tests / debugging: what `-m sensei console` normally is.
+        # Overridable for tests / debugging: what `-m sensei serve` normally is.
+        # `serve` registers a real LiveKit worker so a room token can dispatch
+        # SENSEI; `console` would only use a local mock room the phone can't see.
         if agent_command is None:
             py = Path(sys.executable)
             pythonw = py.with_name("pythonw.exe")
-            self._agent_command = [str(pythonw if pythonw.exists() else py), "-m", "sensei", "console"]
+            self._agent_command = [str(pythonw if pythonw.exists() else py), "-m", "sensei", "serve"]
         else:
             self._agent_command = list(agent_command)
 

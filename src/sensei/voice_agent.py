@@ -30,6 +30,7 @@ from livekit.agents.voice.agent_session import SessionConnectOptions
 from livekit.plugins import openai as _openai_plugin
 from sensei.llm_guard import QuotaGuardLLM
 from sensei.proactive_agent import ProactiveAgent
+from sensei.room_token import AGENT_NAME
 from sensei.stt_guard import FallbackSTT
 from sensei.tts_fallback import build_voice_ladder, preflight_voice_ladder
 
@@ -1064,13 +1065,36 @@ async def entrypoint(ctx: JobContext) -> None:
 # ---------------------------------------------------------------------------
 
 def main() -> None:
-    """Launch the LiveKit agent worker."""
+    """Launch the LiveKit agent worker (console/dev/connect CLI)."""
     cli.run_app(
         WorkerOptions(
             entrypoint_fnc=entrypoint,
-            agent_name="sensei-voice",
+            agent_name=AGENT_NAME,
         )
     )
+
+
+def serve() -> None:
+    """Run SENSEI as a registered worker and wait for room dispatches.
+
+    This is what login autostart runs. A phone joins a room with a token from
+    ``sensei-agent room-token`` and that token asks LiveKit to dispatch this
+    worker into the room, so nothing here needs to know the room name.
+
+    ``console`` stays exactly as it was (local mock room + HUD); this path does
+    not start the HUD because standby already hosts it.
+    """
+    from livekit.agents import AgentServer
+
+    server = AgentServer.from_server_options(
+        WorkerOptions(entrypoint_fnc=entrypoint, agent_name=AGENT_NAME)
+    )
+    logger.info("SENSEI worker starting — waiting for room dispatches (%s)", AGENT_NAME)
+    try:
+        # Blocking: registers with LiveKit and serves jobs until killed.
+        asyncio.run(server.run())
+    except KeyboardInterrupt:
+        logger.info("SENSEI worker stopped")
 
 
 if __name__ == "__main__":

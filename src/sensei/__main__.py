@@ -121,6 +121,18 @@ def run_agent() -> None:
             print(f"Calendar auth failed: {exc}")
         sys.exit(0)
 
+    # Phase 1 of the phone project: a token that summons SENSEI into a real
+    # room, and the worker that answers the summons.
+    if args and args[0] == "room-token":
+        from sensei.room_token import main as room_token_main
+
+        sys.exit(room_token_main(args[1:]))
+
+    if args and args[0] == "serve":
+        from sensei.voice_agent import serve as serve_main
+
+        sys.exit(serve_main())
+
     # One-command start: `sensei-agent console` boots SENSEI AND her HUD
     # together — the HUD runs as a background thread in this same process and
     # the browser opens to it automatically, so she's already talking when
@@ -149,11 +161,25 @@ def run_agent() -> None:
 def main() -> None:
     """Dispatcher for ``python -m sensei``."""
     _setup_logging()
+
+    # These two own their flags, so route them before argparse (same pattern as
+    # run_agent) — the subparsers below exist only to list them in --help.
+    if sys.argv[1:2] == ["room-token"]:
+        from sensei.room_token import main as room_token_main
+
+        sys.exit(room_token_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["serve"]:
+        from sensei.voice_agent import serve as serve_main
+
+        sys.exit(serve_main())
+
     parser = argparse.ArgumentParser(prog="sensei", description="SENSEI — Personal AI Assistant")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("server", help="Run the FastMCP tool server")
     sub.add_parser("agent", help="Run the LiveKit voice agent worker")
+    sub.add_parser("serve", help="Run SENSEI as a registered LiveKit worker (login autostart)")
+    sub.add_parser("room-token", help="Print a LiveKit join token for the phone app")
     _dash = sub.add_parser("dashboard", help="Run the local SENSEI HUD web page")
     _dash.add_argument("--host", default=None, help="bind address (default 127.0.0.1)")
     _dash.add_argument("--port", type=int, default=None, help="port (default 8090)")
