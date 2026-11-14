@@ -76,7 +76,11 @@ class GeminiClient(private val apiKey: String) {
                 "generationConfig",
                 JSONObject()
                     .put("temperature", 0.7)
-                    .put("maxOutputTokens", 512),
+                    .put("maxOutputTokens", 1024)
+                    // Thinking models otherwise spend 10s+ reasoning about
+                    // "what time is it" before saying a word. "low" keeps a
+                    // spoken turn feeling like a conversation.
+                    .put("thinkingConfig", JSONObject().put("thinkingLevel", "low")),
             )
 
         val request = Request.Builder()
@@ -132,6 +136,8 @@ class GeminiClient(private val apiKey: String) {
         val calls = mutableListOf<FunctionCall>()
         for (i in 0 until parts.length()) {
             val part = parts.optJSONObject(i) ?: continue
+            // Reasoning parts are not answer text; never read them aloud.
+            if (part.optBoolean("thought")) continue
             part.optString("text").takeIf { it.isNotEmpty() }?.let { text.append(it) }
             part.optJSONObject("functionCall")?.let { call ->
                 calls += FunctionCall(
@@ -157,13 +163,15 @@ class GeminiClient(private val apiKey: String) {
     private companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
-        // First that works wins. "-latest" is an alias Google repoints, so it
-        // survives model retirements; the dated ones below cover keys/projects
-        // where the alias isn't enabled yet.
+        // First that works wins, and order is by measured latency, not by how
+        // new the name is: 3.6-flash answers a tool round-trip in ~2s, while the
+        // -latest alias returned 503 and 3.8-flash never answered at all. A slow
+        // model ahead of a working one makes the app look frozen, so the ones
+        // that have actually answered go first.
         private val MODELS = listOf(
-            "gemini-flash-latest",
-            "gemini-3.8-flash",
             "gemini-3.6-flash",
+            "gemini-3.5-flash",
+            "gemini-flash-latest",
             "gemini-2.5-flash",
         )
 

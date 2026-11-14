@@ -127,7 +127,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun send(raw: String) {
-        if (busy) return
+        // Dropping the message silently made a slow turn look like a dead app.
+        if (busy) {
+            setStatus("Still answering the last one…")
+            return
+        }
         val text = raw.trim()
         if (text.isEmpty()) return
 
