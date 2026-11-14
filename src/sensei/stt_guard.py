@@ -26,7 +26,7 @@ from collections import OrderedDict
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 
-from livekit.agents import stt as lk_stt
+from livekit.agents import APIConnectionError, stt as lk_stt
 from livekit.agents.types import (
     APIConnectOptions,
     DEFAULT_API_CONNECT_OPTIONS,
@@ -350,8 +350,16 @@ class FallbackSTT(lk_stt.STT):
             except Exception as exc:
                 logger.warning("Local STT fallback failed: %s", exc)
                 last_exc = exc
+        # Every provider is unreachable (laptop offline, total Groq outage, no
+        # local model). Raise LiveKit's OWN connection error instead of the raw
+        # provider exception: the recognition pump (`_stt_pump`) only retries
+        # APIError and lets anything else stop the stream for the rest of the
+        # session — which is how one DNS blip left SENSEI permanently deaf.
+        # APIConnectionError is retried with backoff, so hearing comes back.
         if last_exc is not None:
-            raise last_exc
+            raise APIConnectionError(
+                f"STT: all providers unreachable ({last_exc})"
+            ) from last_exc
         raise RuntimeError("STT: no Whisper models available")
 
     def _transcribe(

@@ -158,6 +158,25 @@ async def entrypoint(ctx: JobContext) -> None:
         except Exception:
             logger.warning("Could not init OpenRouter fallback", exc_info=True)
 
+    # Fallback #3: a local OpenAI-compatible server on this machine (Ollama by
+    # default, see sensei/engines.py). Appended AFTER every cloud engine, so it
+    # costs nothing while the cloud is healthy and becomes the free offline
+    # floor the moment every quota is gone — the one case the old chain could
+    # not answer at all. "auto" skips it silently when nothing is listening.
+    try:
+        from sensei.engines import build_local_engines
+
+        _extra_engines.extend(
+            build_local_engines(
+                mode=cfg.sensei_local_engine,
+                base_url=cfg.local_engine_base_url,
+                model=cfg.local_engine_model,
+                api_key=cfg.local_engine_api_key,
+            )
+        )
+    except Exception:
+        logger.warning("Could not init a local fallback engine", exc_info=True)
+
     llm_engine = QuotaGuardLLM(
         model=cfg.gemini_model,
         api_key=cfg.gemini_api_key,
@@ -303,6 +322,19 @@ async def entrypoint(ctx: JobContext) -> None:
             "explicitly asks. clear_memory() deletes everything — confirm "
             "with the user first."
         )
+
+        # ── Skills: a one-line menu of saved procedures ────────────────
+        # Only descriptions ride in the prompt; the steps are fetched with
+        # read_skill() when a request actually matches, so a growing library
+        # of procedures never bloats the context window.
+        try:
+            from sensei.skills import build_skills_block
+
+            skills_block = build_skills_block()
+            if skills_block:
+                instructions += "\n\n" + skills_block
+        except Exception:
+            logger.debug("Skills menu unavailable", exc_info=True)
 
         instructions += (
             "\n\n=== ENDING THE SESSION ===\n"
@@ -478,15 +510,26 @@ async def entrypoint(ctx: JobContext) -> None:
                 pass  # listener optional — the idle poll still works
             idle_since: float | None = None
             start = time.monotonic()
+            # Safety cap only — the normal exit is "she stopped talking for
+            # 2s". 25s was shorter than a farewell can take (the 11:47:27
+            # sign-off in the last session produced its reply 30s later, so
+            # the deadline cut her off mid-sentence), but it must stay bounded
+            # in case the state never settles.
+            _END_DEADLINE_S = 90.0
             try:
-                while time.monotonic() - start < 25.0:
+                while time.monotonic() - start < _END_DEADLINE_S:
                     if user_spoke_again:
                         # She said goodbye but the user immediately kept
                         # talking — they changed their mind. Stand down.
                         logger.info("User spoke again — session end cancelled")
                         _end_pending[0] = False
                         return
-                    if _current_state[0] == "idle":
+                    # Wait for her to stop TALKING, not for the session to
+                    # report "idle": with the mic open LiveKit returns to
+                    # "listening" after a turn, so "idle" almost never arrived
+                    # — every sign-off burned the full 25s deadline and then
+                    # cut her off mid-farewell.
+                    if _current_state[0] not in ("thinking", "speaking"):
                         if idle_since is None:
                             idle_since = time.monotonic()
                         elif time.monotonic() - idle_since >= 2.0:
@@ -495,8 +538,8 @@ async def entrypoint(ctx: JobContext) -> None:
                         idle_since = None
                     await asyncio.sleep(0.5)
                 else:
-                    # Deadline (25 s) hit while she was still busy — end
-                    # anyway rather than trap the session open.
+                    # Safety cap hit while she was still busy — end anyway
+                    # rather than trap the session open.
                     logger.warning(
                         "Session-end deadline hit while busy — ending anyway"
                     )
@@ -513,15 +556,55 @@ async def entrypoint(ctx: JobContext) -> None:
             except Exception:
                 logger.debug("End-request write failed", exc_info=True)
             stop_event.set()
+            # If the stop doesn't actually tear the session down, leave the
+            # latch open so a later "goodbye" can try again. Without this
+            # reset, one unfinished end request made every later end_session
+            # call return silently — the three no-op calls at the end of the
+            # 2026-11-13 session.
+            _end_pending[0] = False
+
+        # Requested from three places: the end_session tool (via the HUD
+        # command handler), the farewell keyword net in the turn logger, and
+        # the night scene. Some of those fire off the loop thread, where
+        # ``get_running_loop()`` raises — the old code then dropped the
+        # request with a debug line, so a farewell was logged and nothing
+        # ended. Always hop onto this session's loop instead.
+        _end_loop = asyncio.get_running_loop()
 
         def _request_end(reason: str) -> None:
             """Schedule a graceful end from whichever thread fired it."""
+
+            def _spawn() -> None:
+                _end_loop.create_task(_end_after_turn(reason))
+
             try:
-                loop = asyncio.get_running_loop()
+                _end_loop.call_soon_threadsafe(_spawn)
             except RuntimeError:
-                logger.debug("No running loop — ignoring session-end request")
-                return
-            loop.create_task(_end_after_turn(reason))
+                logger.debug("Event loop closed — ignoring session-end request")
+
+        # ── Traces + background memory extraction ────────────────────
+        # Two optional observers of the same turn, both off the critical path:
+        #   * traces  — what happened, how long it took, which tools ran
+        #   * extractor — a worker thread that pulls durable facts out of the
+        #     finished exchange, so SENSEI remembers without having to decide
+        #     mid-sentence to call store_memory().
+        # Either can be missing/broken without affecting the conversation.
+        _traces = None
+        try:
+            from sensei import traces as _traces  # noqa: F811 — optional import
+        except Exception:
+            logger.debug("Trace store unavailable", exc_info=True)
+
+        _extractor = None
+        try:
+            from sensei.memory_extractor import get_extractor
+
+            _extractor = get_extractor()
+        except Exception:
+            logger.debug("Memory extractor unavailable", exc_info=True)
+
+        _turn_trace: list[str | None] = [None]   # trace id for the current turn
+        _last_user_text: list[str] = [""]        # what to extract once she replies
 
         # ── Memory: log every turn so future sessions can recall it ────
         try:
@@ -560,6 +643,58 @@ async def entrypoint(ctx: JobContext) -> None:
                     return None
                 return "quiet" if _QUIET_RE.search(t) else "goodbye"
 
+            # ── Voice pipeline timings (the control room's five stages) ──
+            # LiveKit stamps every finished ChatMessage with a latency report
+            # (seconds). Split it across the dashboard's stages — Mic = end of
+            # turn (VAD deciding you stopped), STT = transcript obtained,
+            # LLM = first token, TTS = first audio chunk, Speaker = playback.
+            # Published per hop so the stage lights up as the turn moves, and
+            # mirrored to disk by hud_state so a standalone HUD sees it too.
+            _stage_ms: dict[str, int] = {}
+
+            def _stage(value: Any) -> int | None:
+                try:
+                    return max(0, int(round(float(value) * 1000)))
+                except (TypeError, ValueError):
+                    return None
+
+            def _publish_stage_timings(role: str, report: Any) -> None:
+                if not isinstance(report, dict):
+                    return
+                if role == "user":
+                    pairs = (
+                        ("mic", report.get("end_of_turn_delay")),
+                        ("stt", report.get("transcription_delay")),
+                    )
+                elif role == "assistant":
+                    pairs = (
+                        ("llm", report.get("llm_node_ttft")),
+                        ("tts", report.get("tts_node_ttfb")),
+                        ("speaker", report.get("playback_latency")),
+                    )
+                else:
+                    return
+                changed = False
+                for name, raw in pairs:
+                    ms = _stage(raw)
+                    if ms is not None:
+                        _stage_ms[name] = ms
+                        changed = True
+                if not changed:
+                    return
+                try:
+                    from sensei import hud_state as _hud
+
+                    _hud.publish_event("pipeline", {"stages": dict(_stage_ms)})
+                except Exception:
+                    logger.debug("Pipeline publish failed", exc_info=True)
+                # One row per turn for the dashboard's latency trend strip.
+                if role == "assistant" and _traces is not None:
+                    try:
+                        _traces.record_pipeline(dict(_stage_ms))
+                    except Exception:
+                        logger.debug("Pipeline trend write failed", exc_info=True)
+
             def _on_item(ev) -> None:
                 nonlocal last_activity
                 try:
@@ -567,6 +702,7 @@ async def entrypoint(ctx: JobContext) -> None:
                     role = getattr(item, "role", "")
                     if role == "user":
                         last_activity = time.monotonic()
+                    _publish_stage_timings(role, getattr(item, "metrics", None))
                     text = (getattr(item, "raw_text_content", None) or "").strip()
                     if role == "assistant" and text:
                         # Her own output counts as activity too: the idle
@@ -581,6 +717,27 @@ async def entrypoint(ctx: JobContext) -> None:
                         _hud.publish_event(
                             "conversation", {"role": role, "text": text}
                         )
+                        # Traces: open on the user turn, close on her reply.
+                        if _traces is not None:
+                            if role == "user":
+                                _last_user_text[0] = text
+                                _turn_trace[0] = _traces.begin_turn(
+                                    text, model=llm_engine.model
+                                )
+                            else:
+                                _traces.end_turn(
+                                    _turn_trace[0], text, model=llm_engine.model
+                                )
+                                _turn_trace[0] = None
+                        # Background memory extraction — a no-op queue push.
+                        if role == "assistant" and _extractor is not None:
+                            try:
+                                _extractor.submit(_last_user_text[0], text)
+                            except Exception:
+                                logger.debug(
+                                    "Memory extraction submit failed", exc_info=True
+                                )
+                            _last_user_text[0] = ""
                     if role == "user":
                         reason = _farewell_reason(text)
                         if reason:
@@ -626,6 +783,7 @@ async def entrypoint(ctx: JobContext) -> None:
             from sensei import hud_state as _hud
 
             _tool_names: dict[str, str] = {}
+            _tool_started: dict[str, float] = {}
 
             def _on_tool(ev) -> None:
                 nonlocal last_activity
@@ -640,21 +798,35 @@ async def entrypoint(ctx: JobContext) -> None:
                         fnc = getattr(update, "function_call", None)
                         name = getattr(fnc, "name", "") or "tool"
                         if name:
-                            _tool_names[getattr(fnc, "call_id", "")] = name
+                            call_id = getattr(fnc, "call_id", "")
+                            _tool_names[call_id] = name
+                            _tool_started[call_id] = time.monotonic()
                             _hud.publish_event(
                                 "tool", {"name": name, "status": "started"}
                             )
                     elif utype == "tool_call_ended":
                         last_activity = time.monotonic()
-                        name = _tool_names.pop(getattr(update, "call_id", ""), "")
+                        call_id = getattr(update, "call_id", "")
+                        name = _tool_names.pop(call_id, "")
+                        started = _tool_started.pop(call_id, None)
+                        status = getattr(update, "status", "done")
                         if name:
                             _hud.publish_event(
-                                "tool",
-                                {
-                                    "name": name,
-                                    "status": getattr(update, "status", "done"),
-                                },
+                                "tool", {"name": name, "status": status}
                             )
+                            # Trace step: name + outcome + how long it took.
+                            if _traces is not None:
+                                _traces.record_step(
+                                    _turn_trace[0],
+                                    "tool",
+                                    name,
+                                    status=str(status or "done"),
+                                    duration_ms=(
+                                        int((time.monotonic() - started) * 1000)
+                                        if started is not None
+                                        else 0
+                                    ),
+                                )
                 except Exception:
                     pass
 
@@ -670,6 +842,48 @@ async def entrypoint(ctx: JobContext) -> None:
             from sensei import hud_state as _hud
 
             agent_loop = asyncio.get_running_loop()
+            # Focus mode reaches the proactive agent, which is created a few
+            # lines below — go through a holder so the closure always sees it.
+            _proactive: list = [None]
+            # Focus mode can end itself: one timer per activation, cancelled
+            # when the button is tapped off or the scene is re-armed.
+            _focus_task: list = [None]
+
+            async def _lift_focus() -> None:
+                """Auto-exit focus mode: sound back on, proactive nudges resume."""
+                try:
+                    session.output.set_audio_enabled(True)
+                except Exception:
+                    logger.debug("Could not restore audio after focus", exc_info=True)
+                if _proactive[0] is not None:
+                    _proactive[0].set_paused(False)
+                try:
+                    from sensei import hud_state as _hud
+
+                    _hud.publish_event(
+                        "alert",
+                        {"text": "Focus mode is over - sound is back on, boss."},
+                    )
+                except Exception:
+                    pass
+
+            async def _focus_for(minutes: int) -> None:
+                try:
+                    await asyncio.sleep(max(1, int(minutes)) * 60)
+                except asyncio.CancelledError:
+                    return  # lifted early — the toggle already restored things
+                await _lift_focus()
+
+            def _start_focus_timer(minutes: int) -> None:
+                """(Re)arm the auto-lift timer on the agent's own loop."""
+
+                def _spawn() -> None:
+                    task = _focus_task[0]
+                    if task is not None and not task.done():
+                        task.cancel()
+                    _focus_task[0] = agent_loop.create_task(_focus_for(minutes))
+
+                agent_loop.call_soon_threadsafe(_spawn)
 
             def _command(action: str, payload: dict) -> dict:
                 if action == "end_session":
@@ -685,6 +899,79 @@ async def entrypoint(ctx: JobContext) -> None:
                     # (console mode) the worker exits.
                     agent_loop.call_soon_threadsafe(stop_event.set)
                     return {"ok": True}
+                if action == "scene":
+                    # Control-room scene buttons. Each maps onto something the
+                    # agent can already do — no new subsystems:
+                    #   focus -> silence her voice + proactive nudges (toggle)
+                    #   study -> arm a 25-minute break reminder
+                    #   night -> graceful end, then leave the mic quiet
+                    name = str((payload or {}).get("name", "") or "").strip().lower()
+                    if name == "focus":
+                        muting = session.output.audio_enabled
+                        minutes = 25
+                        try:
+                            minutes = max(1, int((payload or {}).get("minutes", 25)))
+                        except (TypeError, ValueError):
+                            pass
+                        session.output.set_audio_enabled(not muting)
+                        if _proactive[0] is not None:
+                            _proactive[0].set_paused(muting)
+                        # Either way the old timer goes; muting arms a new one.
+                        if _focus_task[0] is not None and not _focus_task[0].done():
+                            agent_loop.call_soon_threadsafe(_focus_task[0].cancel)
+                        if muting:
+                            _start_focus_timer(minutes)
+                        return {
+                            "ok": True,
+                            "scene": name,
+                            "speak": session.output.audio_enabled,
+                            "minutes": minutes if muting else 0,
+                            "message": (
+                                f"Focus mode - quiet for {minutes} minutes."
+                                if muting
+                                else "Focus mode off - sound is back on."
+                            ),
+                        }
+                    if name == "study":
+                        minutes = 25
+                        try:
+                            minutes = max(1, int((payload or {}).get("minutes", 25)))
+                        except (TypeError, ValueError):
+                            pass
+                        try:
+                            from datetime import datetime as _dt
+                            from datetime import timedelta as _td
+
+                            from sensei.reminder_store import add_reminder
+
+                            until = _dt.now().astimezone() + _td(minutes=minutes)
+                            add_reminder(
+                                "Study session done - take a break, boss.",
+                                until.isoformat(timespec="seconds"),
+                            )
+                        except Exception as exc:
+                            logger.debug("Study scene failed", exc_info=True)
+                            return {
+                                "ok": False,
+                                "error": f"could not set the timer: {exc}",
+                            }
+                        return {
+                            "ok": True,
+                            "scene": name,
+                            "until": until.isoformat(timespec="seconds"),
+                            "message": f"Study session - {minutes} minutes on the clock.",
+                        }
+                    if name in ("night", "goodnight"):
+                        # Same graceful path as a spoken "goodnight": let her
+                        # finish, then stop — the standby reads the reason and
+                        # leaves the mic off instead of going ambient.
+                        agent_loop.call_soon_threadsafe(_request_end, "quiet")
+                        return {
+                            "ok": True,
+                            "scene": "night",
+                            "message": "Goodnight, boss - going quiet.",
+                        }
+                    return {"ok": False, "error": f"unknown scene: {name or '?'}"}
                 if action == "mic":
                     enabled = bool(payload.get("enabled", not session.input.audio_enabled))
                     session.input.set_audio_enabled(enabled)
@@ -709,6 +996,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
         # ── Proactive background agent ────────────────────────────────
         proactive_agent = ProactiveAgent(session=session)
+        _proactive[0] = proactive_agent
         await proactive_agent.start()
 
         # Greeting — time-aware, like FRIDAY (uses local system time)

@@ -24,7 +24,9 @@ dependencies = [
     "kokoro-onnx>=0.5.0",
     "soundfile>=0.14.0",
     "numpy>=2.4.6",
-    "edge-tts>=7.2.8",
+    # 7.3.x required: Microsoft's speech endpoint 403s older clients, which
+    # silently killed the primary TTS tier (first audio was never produced).
+    "edge-tts>=7.3.1",
     # Local offline TTS (Kyutai Pocket TTS — see src/sensei/tts_engine.py).
     # On Linux, install torch CPU-only separately to avoid the CUDA wheel:
     #   uv pip install torch --index-url https://download.pytorch.org/whl/cpu

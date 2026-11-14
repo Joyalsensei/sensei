@@ -334,8 +334,10 @@ class EdgeChunkedStream(lk_tts.ChunkedStream):
                 logger.warning("EdgeTTS produced empty audio for: %r", text)
                 return
             output_emitter.end_input()
-        except Exception:
-            logger.exception("EdgeTTS synthesis failed for: %r", text)
+        except Exception as exc:
+            # One line, not a traceback: the ladder below recovers the reply,
+            # and the raw stack (DNS blips on a laptop) only buried real errors.
+            logger.warning("EdgeTTS synthesis failed for %r (%s)", text, exc)
             raise
 
 
@@ -410,8 +412,8 @@ class EdgeSynthesizeStream(lk_tts.SynthesizeStream):
             async for sentence in _iter_stream_sentences(self._input_ch):
                 await _speak(sentence)
                 self._progress.append(sentence)
-        except Exception:
-            logger.exception("EdgeTTS streaming failed")
+        except Exception as exc:
+            logger.warning("EdgeTTS streaming failed (%s) — falling back", exc)
             raise
         if emitter_started:
             output_emitter.end_input()

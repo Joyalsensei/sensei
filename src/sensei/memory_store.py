@@ -8,9 +8,19 @@ Two kinds of memory:
 * **Conversation log** — every user/assistant turn, appended automatically.
   This is the "what did we talk about" recall.
 * **Facts** — the durable, worth-remembering bits (preferences, decisions,
-  project details) stored by SENSEI via the ``store_memory()`` tool. Searched
-  by keyword overlap (milliseconds, no embedding model) and injected into the
-  prompt at session start so recall happens just when needed.
+  project details) stored either by SENSEI via the ``store_memory()`` tool
+  (``trust='explicit'``) or by the background extractor
+  (:mod:`sensei.memory_extractor`, ``trust='auto'``). Searched by keyword
+  overlap (milliseconds, no embedding model) and injected into the prompt at
+  session start so recall happens just when needed.
+
+Facts also carry a **trust level**. ``explicit`` (the user said it and SENSEI
+chose to keep it) and ``auto`` (extracted from a normal exchange) are both
+injected into the prompt. ``untrusted`` facts came out of text that looked
+like a prompt-injection attempt or an external document, so they stay
+searchable but are never fed back to the model automatically — memory is
+persistent state, and persistent state is exactly what an injection would
+want to reach.
 
 Deliberately lightweight: stdlib ``sqlite3`` only, no new dependency, no
 background indexing, no resident models. The DB is a few MB even after
@@ -46,7 +56,8 @@ CREATE TABLE IF NOT EXISTS facts (
     category TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     last_used_at TEXT,
-    times_used INTEGER NOT NULL DEFAULT 0
+    times_used INTEGER NOT NULL DEFAULT 0,
+    trust TEXT NOT NULL DEFAULT 'explicit'
 );
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -73,6 +84,16 @@ _STOPWORDS = {
 # Facts whose token overlap is at least this are treated as duplicates.
 _DUP_JACCARD = 0.7
 
+# Trust levels. 'explicit' = SENSEI chose to store it, 'auto' = the background
+# extractor pulled it out of a normal exchange, 'untrusted' = it came from text
+# that looked like an injection attempt (searchable, but never auto-injected).
+TRUST_EXPLICIT = "explicit"
+TRUST_AUTO = "auto"
+TRUST_UNTRUSTED = "untrusted"
+_TRUST_LEVELS = (TRUST_EXPLICIT, TRUST_AUTO, TRUST_UNTRUSTED)
+# Levels that are fed back into the system prompt.
+_INJECTABLE_TRUST = (TRUST_EXPLICIT, TRUST_AUTO)
+
 
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
@@ -84,7 +105,28 @@ def _connect() -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(_SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring an older DB up to the current schema, in place.
+
+    ``CREATE TABLE IF NOT EXISTS`` only helps brand-new stores, so a column
+    added later has to be handled explicitly. Every ALTER is idempotent: the
+    duplicate-column error means the migration already ran.
+    """
+    try:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(facts)")}
+        if "trust" not in cols:
+            conn.execute(
+                "ALTER TABLE facts ADD COLUMN trust TEXT NOT NULL "
+                "DEFAULT 'explicit'"
+            )
+            conn.commit()
+            logger.info("Memory schema migrated — facts.trust added")
+    except sqlite3.OperationalError:
+        logger.debug("Memory schema migration skipped", exc_info=True)
 
 
 # ── Token helpers ────────────────────────────────────────────────────────────
@@ -102,6 +144,7 @@ def _jaccard(a: str, b: str) -> float:
 
 
 def _fact_row(r: sqlite3.Row) -> dict[str, Any]:
+    keys = r.keys()
     return {
         "id": r["id"],
         "text": r["text"],
@@ -109,6 +152,7 @@ def _fact_row(r: sqlite3.Row) -> dict[str, Any]:
         "created_at": r["created_at"],
         "last_used_at": r["last_used_at"],
         "times_used": r["times_used"],
+        "trust": r["trust"] if "trust" in keys else TRUST_EXPLICIT,
     }
 
 
@@ -149,7 +193,11 @@ def recent_conversation(limit: int = 8) -> list[dict[str, Any]]:
 
 # ── Facts ────────────────────────────────────────────────────────────────────
 
-def add_fact(text: str, category: str = "") -> int | None:
+def add_fact(
+    text: str,
+    category: str = "",
+    trust: str = TRUST_EXPLICIT,
+) -> int | None:
     """Store a durable fact, deduplicating near-duplicates.
 
     A near-verbatim repeat (identical text) is skipped and the existing fact
@@ -158,17 +206,26 @@ def add_fact(text: str, category: str = "") -> int | None:
     place**, so the newest version always wins instead of being silently
     dropped. Unrelated text is stored as a new fact.
 
+    ``trust`` is one of ``explicit`` (SENSEI stored it deliberately),
+    ``auto`` (background extraction) or ``untrusted`` (looked like an
+    injection attempt — searchable, never injected into the prompt). A
+    correction can only *raise* an existing fact's trust, never lower it, so
+    re-extracting an already-confirmed fact can't demote it.
+
     Returns the fact id (existing one on dedupe/update), or ``None`` if the
     text was empty.
     """
     text = text.strip()
     if not text:
         return None
+    trust = (trust or TRUST_EXPLICIT).strip().lower()
+    if trust not in _TRUST_LEVELS:
+        trust = TRUST_EXPLICIT
     with _lock:
         conn = _connect()
         try:
-            existing = conn.execute("SELECT id, text FROM facts").fetchall()
-            for fid, ftext in existing:
+            existing = conn.execute("SELECT id, text, trust FROM facts").fetchall()
+            for fid, ftext, ftrust in existing:
                 if _jaccard(text, ftext) >= _DUP_JACCARD:
                     if text == ftext:
                         logger.info("Duplicate fact (existing id=%s)", fid)
@@ -176,15 +233,20 @@ def add_fact(text: str, category: str = "") -> int | None:
                         # A correction/refinement of an existing memory —
                         # overwrite it so the newest version wins. Keep the
                         # original category unless the correction names one.
+                        # Trust only ever goes up: an explicitly stored fact
+                        # stays explicit even when auto-extraction repeats it
+                        # with slightly different wording.
+                        new_trust = _max_trust(ftrust or TRUST_EXPLICIT, trust)
                         if (category or "").strip():
                             conn.execute(
-                                "UPDATE facts SET text = ?, category = ? WHERE id = ?",
-                                (text, (category or "").strip(), fid),
+                                "UPDATE facts SET text = ?, category = ?, "
+                                "trust = ? WHERE id = ?",
+                                (text, (category or "").strip(), new_trust, fid),
                             )
                         else:
                             conn.execute(
-                                "UPDATE facts SET text = ? WHERE id = ?",
-                                (text, fid),
+                                "UPDATE facts SET text = ?, trust = ? WHERE id = ?",
+                                (text, new_trust, fid),
                             )
                         conn.commit()
                         logger.info(
@@ -192,14 +254,21 @@ def add_fact(text: str, category: str = "") -> int | None:
                         )
                     return fid
             cur = conn.execute(
-                "INSERT INTO facts (text, category, created_at) VALUES (?, ?, ?)",
-                (text, (category or "").strip(), _now()),
+                "INSERT INTO facts (text, category, created_at, trust) "
+                "VALUES (?, ?, ?, ?)",
+                (text, (category or "").strip(), _now(), trust),
             )
             conn.commit()
-            logger.info("Fact stored: %r", text)
+            logger.info("Fact stored (%s): %r", trust, text)
             return int(cur.lastrowid)
         finally:
             conn.close()
+
+
+def _max_trust(a: str, b: str) -> str:
+    """The stronger of two trust levels (untrusted < auto < explicit)."""
+    order = {TRUST_UNTRUSTED: 0, TRUST_AUTO: 1, TRUST_EXPLICIT: 2}
+    return a if order.get(a, 2) >= order.get(b, 2) else b
 
 
 def search_facts(query: str, limit: int = 5) -> list[dict[str, Any]]:
@@ -214,8 +283,8 @@ def search_facts(query: str, limit: int = 5) -> list[dict[str, Any]]:
         try:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT id, text, category, created_at, last_used_at, times_used "
-                "FROM facts"
+                "SELECT id, text, category, created_at, last_used_at, "
+                "times_used, trust FROM facts"
             ).fetchall()
         finally:
             conn.close()
@@ -253,8 +322,8 @@ def recent_facts(limit: int = 5) -> list[dict[str, Any]]:
         try:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT id, text, category, created_at, last_used_at, times_used "
-                "FROM facts ORDER BY id DESC LIMIT ?",
+                "SELECT id, text, category, created_at, last_used_at, "
+                "times_used, trust FROM facts ORDER BY id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         finally:
@@ -269,8 +338,8 @@ def list_facts() -> list[dict[str, Any]]:
         try:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT id, text, category, created_at, last_used_at, times_used "
-                "FROM facts ORDER BY id"
+                "SELECT id, text, category, created_at, last_used_at, "
+                "times_used, trust FROM facts ORDER BY id"
             ).fetchall()
         finally:
             conn.close()
@@ -309,11 +378,27 @@ def build_context_block(max_facts: int = 5, max_turns: int = 4) -> str:
     """A short memory digest for the system prompt.
 
     Only included when there is something worth saying, so an empty memory
-    adds zero tokens.
+    adds zero tokens. ``untrusted`` facts are never injected — they stay
+    searchable through ``search_memory()`` but can't steer the model on their
+    own, which is the whole point of keeping them out of the prompt.
     """
     parts: list[str] = []
 
-    facts = recent_facts(max_facts)
+    placeholders = ",".join("?" for _ in _INJECTABLE_TRUST)
+    with _lock:
+        conn = _connect()
+        try:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id, text, category, created_at, last_used_at, "
+                "times_used, trust FROM facts "
+                f"WHERE trust IN ({placeholders}) ORDER BY id DESC LIMIT ?",
+                (*_INJECTABLE_TRUST, max_facts),
+            ).fetchall()
+        finally:
+            conn.close()
+
+    facts = [_fact_row(r) for r in rows]
     if facts:
         lines = [f"- {f['text']}" for f in facts]
         parts.append("Things I know about the user:\n" + "\n".join(lines))

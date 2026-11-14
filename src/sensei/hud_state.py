@@ -121,6 +121,8 @@ def publish_event(event_type: str, payload: dict[str, Any] | None = None) -> Non
     """
     if event_type == "state":
         write_state(str((payload or {}).get("state", "idle")))
+    elif event_type == "pipeline":
+        write_pipeline((payload or {}).get("stages") or {})
     event: dict[str, Any] = {"type": event_type, "ts": time.time()}
     if payload:
         event.update(payload)
@@ -151,6 +153,47 @@ def clear_state() -> None:
     except Exception:
         logger.debug("HUD state clear failed", exc_info=True)
     _fan_out({"type": "state", "state": "offline", "ts": time.time()})
+
+
+# ---------------------------------------------------------------------------
+# Voice pipeline timings — last turn's per-stage latency, mirrored to a file so
+# a standalone HUD (separate process, no in-process bus) still shows the real
+# numbers instead of blanks.
+# ---------------------------------------------------------------------------
+_PIPELINE_FILE = _STORE_DIR / "sensei_pipeline.json"
+
+
+def write_pipeline(stages: dict[str, Any]) -> None:
+    """Record per-stage latency for the latest turn (ms), e.g. ``{"stt": 420}``."""
+    try:
+        _STORE_DIR.mkdir(parents=True, exist_ok=True)
+        clean: dict[str, int] = {}
+        for key, value in (stages or {}).items():
+            try:
+                clean[str(key)] = int(value)
+            except (TypeError, ValueError):
+                continue
+        payload = {"stages": clean, "ts": time.time()}
+        tmp = _PIPELINE_FILE.with_suffix(".tmp")
+        with _lock, open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        os.replace(tmp, _PIPELINE_FILE)
+    except Exception:
+        logger.debug("Pipeline write failed", exc_info=True)
+
+
+def read_pipeline() -> dict:
+    """The latest per-stage timings, or ``{"stages": {}}`` when none yet."""
+    try:
+        with _lock, open(_PIPELINE_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except FileNotFoundError:
+        pass
+    except Exception:
+        logger.debug("Pipeline read failed", exc_info=True)
+    return {"stages": {}}
 
 
 # ---------------------------------------------------------------------------

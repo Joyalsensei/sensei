@@ -31,6 +31,7 @@ from livekit.agents import llm as lk_llm
 from livekit.agents.types import APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS
 from livekit.plugins import google
 
+from sensei.engines import looks_like_context_overflow
 from sensei.speech_guard import sanitize_spoken_text
 
 logger = logging.getLogger(__name__)
@@ -188,6 +189,33 @@ def _is_thought_signature_error(exc: BaseException | None) -> bool:
             if part
         )
         if "thought_signature" in text:
+            return True
+        exc = exc.__cause__
+    return False
+
+
+def _is_context_overflow_error(exc: BaseException | None) -> bool:
+    """True if the provider rejected the prompt as too long for the model.
+
+    A context overflow is a property of *this conversation*, not of the
+    model: a healthy engine that simply serves a smaller window would be
+    parked for a whole minute if this were treated as a normal failure, and
+    the same history would overflow it again on the retry. Rotating without
+    parking lets a bigger-window model finish the turn, which is exactly what
+    the user needs when a long conversation hits the ceiling.
+    """
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        body = getattr(exc, "body", None)
+        if isinstance(body, dict):
+            body = str(body)
+        text = " ".join(
+            str(part)
+            for part in (body, getattr(exc, "message", None), getattr(exc, "msg", None))
+            if part
+        ) or str(exc)
+        if looks_like_context_overflow(text):
             return True
         exc = exc.__cause__
     return False
@@ -353,6 +381,7 @@ class _QuotaGuardStream:
                 or _is_thought_signature_error(exc)
                 or _is_server_busy_error(exc)
                 or _is_timeout_error(exc)
+                or _is_context_overflow_error(exc)
             ):
                 raise
             if self._started:
@@ -361,11 +390,18 @@ class _QuotaGuardStream:
                 raise
             # Try each remaining model in turn.
             while True:
-                if _is_thought_signature_error(exc):
-                    # The engine couldn't replay this turn's history (Gemini 3
+                if _is_thought_signature_error(exc) or _is_context_overflow_error(exc):
+                    # The engine couldn't serve THIS turn's context (Gemini 3
                     # requires every replayed function call to carry its thought
-                    # signature). That's a property of this turn's context, not
-                    # a fault of the model — move on without parking it.
+                    # signature; a smaller-window model rejects a long history).
+                    # That's a property of this turn's context, not a fault of the
+                    # model — move on without parking it.
+                    if _is_context_overflow_error(exc):
+                        logger.warning(
+                            "Model %s rejected the prompt as too long — trying a "
+                            "larger-window model",
+                            self._owner.model,
+                        )
                     next_llm = self._owner._next_available()
                 else:
                     next_llm = self._owner._pick_available(exc)

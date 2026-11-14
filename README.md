@@ -10,11 +10,16 @@ SENSEI is a real-time voice assistant that runs on your local machine. Speak nat
 
 - **🎤 Real-time voice conversation** — mic in, voice out, sub-second latency
 - **🧠 LLM-powered reasoning** — Gemini (gemini-3.6-flash) with automatic fallback rotation across a 6-model chain + **Groq Llama** as a cross-provider fallback when Gemini quota runs out; reasons silently before answering (native thinking, never spoken), and the HUD can stream that reasoning live via an opt-in "Show reasoning" panel
-- **🔧 Tool calling** — SENSEI can run 56 tools (weather, news, stocks & market summaries, GitHub, Google Calendar, browser tabs, system control, reminders, memory, session control, and more)
+- **🔧 Tool calling** — SENSEI can run 63 tools (weather, news, stocks & market summaries, GitHub, Google Calendar, browser tabs, system control, reminders, scheduling, skills, memory, session control, and more)
 - **🗣️ Never silent TTS** — a 4-tier voice ladder (EdgeTTS → ElevenLabs → Kokoro → SAPI5) falls back automatically; optionally driven by a local neural voice, **jane**, via PocketTTS
 - **👂 Deaf-proof STT** — Groq Whisper rotates between whisper-large-v3 and whisper-large-v3-turbo when one hits its rate limit
 - **🎯 Interruption support** — speak while SENSEI is talking to cut in
 - **🔌 Extensible MCP server** — add new tools easily via FastMCP (auto-starts in-process)
+- **💾 Model-agnostic floor** — any OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM) can sit at the end of the LLM chain, so a fully-offline turn still works when every cloud quota is gone
+- **🧽 Memory that writes itself** — a background worker extracts durable facts after each exchange, so recall no longer depends on the model remembering to call `store_memory()` mid-sentence
+- **📚 Skills** — reusable `SKILL.md` procedures; only a one-line menu rides in the prompt, the steps load on demand
+- **⏰ Recurring tasks** — cron / interval / once scheduling on top of one-shot reminders ("brief me at 8 on weekdays")
+- **📈 Local traces** — latency, model and tool activity per turn in SQLite, readable at `/api/traces`
 
 ---
 
@@ -127,7 +132,7 @@ Mic → LiveKit (WebRTC) → Silero VAD → Groq Whisper STT → LLM chain → T
                           ┌──────────────────────────────────────────────────────────────┘
                           │
                     FastMCP Server
-                 (56 tools, in-process)
+                 (63 tools, in-process)
 ```
 
 - **STT:** Groq Whisper with model rotation (`stt_guard.py`) — rotates on 429
@@ -147,6 +152,11 @@ sensei/
 │   ├── config.py         # API key & settings management
 │   ├── voice_agent.py    # Voice pipeline (STT → LLM → TTS) + system prompt
 │   ├── llm_guard.py      # Gemini + Groq model rotation & quota parking
+│   ├── engines.py        # Local OpenAI-compatible engine (Ollama) + overflow classification
+│   ├── memory_extractor.py# Background fact extraction (worker thread, trust levels)
+│   ├── skills.py         # SKILL.md parsing + on-demand procedure menu
+│   ├── scheduler.py      # Cron / interval / once tasks (dependency-free cron)
+│   ├── traces.py         # Local turn/tool/latency trace store
 │   ├── stt_guard.py      # Groq Whisper model rotation
 │   ├── tts_fallback.py   # 4-tier TTS voice ladder + LiveKit adapters
 │   ├── tts_engine.py     # Local PocketTTS engine (voice "jane")

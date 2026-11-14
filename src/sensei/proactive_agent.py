@@ -10,7 +10,9 @@ Monitored conditions
 - Morning greeting (once per session between 5–11 AM)
 - Weather alerts (rain/snow/extreme temps — once per session)
 - Stock price alerts (significant daily moves on watchlist)
+- Scheduled tasks (cron / interval / once — see sensei/scheduler.py)
 - Calendar-style reminders (lunch, afternoon wrap‑up)
+- Custom voice reminders set with set_reminder()
 """
 
 from __future__ import annotations
@@ -127,6 +129,9 @@ class ProactiveAgent:
 
         self._task: asyncio.Task[None] | None = None
         self._last_spoke: float = 0.0
+        # Focus mode silences proactive speech without stopping the loop, so
+        # nothing that comes due while paused is lost or marked delivered.
+        self._paused: bool = False
 
         # ── One-shot flags (each condition fires at most once per session) ──
         self._said_morning_greeting = False
@@ -171,6 +176,16 @@ class ProactiveAgent:
             pass
         logger.info("ProactiveAgent stopped")
 
+    def set_paused(self, paused: bool) -> None:
+        """Silence (or resume) proactive speech — the HUD's Focus scene.
+
+        Pausing only gates :meth:`_check_conditions`; the loop keeps running and
+        nothing is marked delivered while paused, so a reminder that comes due
+        during focus mode is spoken when focus mode ends rather than eaten.
+        """
+        self._paused = bool(paused)
+        logger.info("ProactiveAgent %s", "paused" if self._paused else "resumed")
+
     # ------------------------------------------------------------------
     # Main loop
     # ------------------------------------------------------------------
@@ -189,6 +204,8 @@ class ProactiveAgent:
 
     async def _check_conditions(self) -> None:
         """Evaluate all monitored conditions — highest priority speaks first."""
+        if self._paused:
+            return  # focus mode — say nothing until it's lifted
         now = time.monotonic()
         if now - self._last_spoke < self._cooldown:
             return  # still in cooldown
@@ -223,7 +240,24 @@ class ProactiveAgent:
             await self._speak(reminder_msg)
             return
 
-        # ── 6. Custom voice reminders — fire when time arrives ────
+        # ── 6. Scheduled tasks — cron / interval / once ────────────
+        scheduled = self._check_scheduled_tasks()
+        if scheduled:
+            msg, task_id = scheduled
+            # Like reminders: only mark it done once it was actually spoken,
+            # so a dead TTS never silently eats a recurring task.
+            if await self._speak(msg):
+                try:
+                    from sensei.scheduler import mark_run
+
+                    mark_run(task_id)
+                except Exception:
+                    logger.debug(
+                        "ProactiveAgent: could not mark task done", exc_info=True
+                    )
+            return
+
+        # ── 7. Custom voice reminders — fire when time arrives ────
         custom = self._check_custom_reminders()
         if custom:
             msg, reminder_id = custom
@@ -480,7 +514,36 @@ class ProactiveAgent:
         return None
 
     # ------------------------------------------------------------------
-    # 6. Custom voice reminders (user-set via voice)
+    # 6. Scheduled tasks (cron / interval / once)
+    # ------------------------------------------------------------------
+
+    def _check_scheduled_tasks(self) -> tuple[str, str] | None:
+        """Return ``(message, task_id)`` for the next due scheduled task.
+
+        Unlike reminders, these repeat — the caller marks the task as run
+        (which computes its next occurrence) instead of deleting it. Disabled
+        when ``SENSEI_SCHEDULER`` is off.
+        """
+        try:
+            from sensei.config import cfg as _cfg
+
+            if not _cfg.sensei_scheduler_enabled:
+                return None
+            from sensei.scheduler import get_due_tasks
+
+            due = get_due_tasks()
+            if not due:
+                return None
+            task = due[0]
+            return (task.text, task.id)
+        except Exception:
+            logger.debug(
+                "ProactiveAgent: scheduled task check failed", exc_info=True
+            )
+            return None
+
+    # ------------------------------------------------------------------
+    # 7. Custom voice reminders (user-set via voice)
     # ------------------------------------------------------------------
 
     def _check_custom_reminders(self) -> tuple[str, str] | None:

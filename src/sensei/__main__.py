@@ -13,6 +13,22 @@ import sys
 logger = logging.getLogger(__name__)
 
 
+class _DropInferenceSpam(logging.Filter):
+    """Silence LiveKit's once-a-second "slower than realtime" warning.
+
+    On a slow CPU every audio chunk logs it, burying real warnings. Nothing is
+    lost: the per-turn summary line still reports the same latency figures.
+    Only this message is dropped — every other ``livekit.agents`` warning keeps
+    flowing.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Read the raw template, not getMessage(): a record whose args don't
+        # match its format string would raise inside the logging machinery.
+        msg = record.msg if isinstance(record.msg, str) else ""
+        return "inference is slower than realtime" not in msg
+
+
 def _setup_logging() -> None:
     # Headless safety: pythonw.exe (the HUD Windows autostart) starts the
     # process with sys.stdout/sys.stderr = None (no console handles).
@@ -50,8 +66,11 @@ def _setup_logging() -> None:
     # sse_starlette / mcp.server print every SSE chunk and MCP request
     logging.getLogger("sse_starlette").setLevel(logging.WARNING)
     logging.getLogger("mcp.server").setLevel(logging.WARNING)
-    # "inference is slower than realtime" fires repeatedly on slow CPUs
+    # "inference is slower than realtime" fires repeatedly on slow CPUs. The
+    # library logs it from ``livekit.agents`` itself (not a sub-logger), so a
+    # level change misses it — filter the message instead.
     logging.getLogger("livekit.agents.inference").setLevel(logging.ERROR)
+    logging.getLogger("livekit.agents").addFilter(_DropInferenceSpam())
 
 
 def run_server() -> None:

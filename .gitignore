@@ -1,6 +1,10 @@
 # Environment
 .env
 .env.local
+
+# Google OAuth desktop client (holds a client secret — never commit)
+credentials.json
+client_secret*.json
  
 # Python
 __pycache__/
@@ -26,6 +30,9 @@ Thumbs.db
 # Local models (Kokoro ONNX + espeak-ng) and voice sample clips
 models/
 voice_samples/
+
+# Third-party reference checkouts (e.g. OpenJarvis) — read-only comparison material
+_reference/
 
 # Unrelated experiment artifacts (Claude Code "hive" agents + state dumps)
 hive/

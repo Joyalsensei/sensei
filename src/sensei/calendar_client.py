@@ -34,6 +34,18 @@ import logging
 import os
 from pathlib import Path
 
+# `.env` is the documented home for GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET, but
+# `sensei-agent calendar-auth` reaches this module without importing
+# sensei.config — the one module that loads the file. The vars were then
+# invisible and auth reported "not configured" despite them being set. Load it
+# here too; idempotent, and a no-op when python-dotenv is absent.
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parent.parent.parent / ".env", override=False)
+except Exception:  # pragma: no cover - optional at runtime
+    pass
+
 logger = logging.getLogger(__name__)
 
 # Read + create events on the user's calendars (no calendar management).

@@ -205,6 +205,70 @@ class Config:
         )
     )
 
+    # --- Local inference engine (Ollama / any OpenAI-compatible server) ---
+    # "auto" probes the base URL once at boot and uses the local engine only
+    # if it answers; "off" disables it; "on" requires it (logs loudly when
+    # unreachable). Local engines are appended AFTER the cloud chain, so they
+    # act as a free offline floor when every cloud quota is exhausted.
+    sensei_local_engine: str = field(
+        default_factory=lambda: _optional("SENSEI_LOCAL_ENGINE", "auto").strip().lower()
+    )
+    # Any server that speaks the OpenAI chat-completions API works here:
+    # Ollama (/v1), LM Studio, llama.cpp server, vLLM.
+    local_engine_base_url: str = field(
+        default_factory=lambda: _optional(
+            "SENSEI_LOCAL_ENGINE_URL", "http://127.0.0.1:11434/v1"
+        ).strip()
+    )
+    # Empty = auto-pick the first model the server advertises.
+    local_engine_model: str = field(
+        default_factory=lambda: _optional("SENSEI_LOCAL_ENGINE_MODEL", "").strip()
+    )
+    local_engine_api_key: str = field(
+        default_factory=lambda: _optional("SENSEI_LOCAL_ENGINE_KEY", "local")
+    )
+
+    # --- Background memory extraction ---
+    # When on, every finished exchange is handed to a worker thread that pulls
+    # out durable facts on its own — SENSEI no longer has to remember to call
+    # store_memory(). Runs off the voice loop, so it never adds turn latency.
+    sensei_memory_extraction: bool = field(
+        default_factory=lambda: _optional("SENSEI_MEMORY_EXTRACTION", "on").strip().lower()
+        not in ("0", "off", "false", "no")
+    )
+    # Cheap, fast model for extraction — it only ever writes short fact lists.
+    memory_extraction_model: str = field(
+        default_factory=lambda: _optional(
+            "SENSEI_MEMORY_EXTRACTION_MODEL", "gemini-3.1-flash-lite"
+        ).strip()
+    )
+    # Turns shorter than this are skipped ("ok", "thanks", "do it").
+    memory_extraction_min_chars: int = field(
+        default_factory=lambda: int(_optional("SENSEI_MEMORY_EXTRACTION_MIN_CHARS", "24") or 24)
+    )
+
+    # --- Skills (SKILL.md procedures loaded on demand) ---
+    # Directory of SKILL.md folders. Defaults to the notes folder next to the
+    # memory DB so skills travel with the rest of the user's data.
+    sensei_skills_dir: str = field(
+        default_factory=lambda: _optional(
+            "SENSEI_SKILLS_DIR",
+            str(Path.home() / "Documents" / "sensei_notes" / "skills"),
+        )
+    )
+
+    # --- Scheduler (cron / interval / once) ---
+    sensei_scheduler_enabled: bool = field(
+        default_factory=lambda: _optional("SENSEI_SCHEDULER", "on").strip().lower()
+        not in ("0", "off", "false", "no")
+    )
+
+    # --- Traces (local turn/tool log for the HUD and prompt tuning) ---
+    sensei_traces_enabled: bool = field(
+        default_factory=lambda: _optional("SENSEI_TRACES", "on").strip().lower()
+        not in ("0", "off", "false", "no")
+    )
+
     # --- Optional / future ---
     google_tts_credentials: str = field(default_factory=lambda: _optional("GOOGLE_TTS_CREDENTIALS"))
     livekit_ws_url: str = field(default_factory=lambda: _optional("LIVEKIT_WS_URL", ""))

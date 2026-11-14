@@ -6,26 +6,38 @@ Run it on demand (it is NOT a background service):::
     uv run sensei-agent console            # console auto-starts the HUD too
     # then open http://127.0.0.1:8090 in a browser
 
-What the page shows, live:
+What the page is — a control room, not just an orb:
 
-* **The orb** — SENSEI's current state, pushed over a WebSocket the moment
-  it changes (``console`` mode runs the HUD in-process with the voice agent,
-  so ``state`` / ``conversation`` / ``memory`` events stream straight from
-  SENSEI to the page):
+* **The orb** — SENSEI's current state, pushed over a WebSocket the moment it
+  changes (``console`` mode runs the HUD in-process with the voice agent, so
+  ``state`` / ``tool`` events stream straight from SENSEI to the page). It
+  pulses for idle/listening/thinking/speaking, dims for ambient/quiet and
+  greys out when she isn't running. The five stages under it
+  (mic -> STT -> LLM -> TTS -> speaker) light up as a turn moves through them
+  and carry the real per-stage latency from LiveKit's per-message metrics;
+  the trend strip below charts each recent turn's end-to-end time from the
+  ``pipeline`` table in ``traces.db``.
 
-      idle → soft blue pulse (waiting for you)
-      listening → cyan (you're speaking)
-      thinking → amber (LLM / tool work)
-      speaking → green (TTS playing)
-      booting → purple (session starting)
-      offline → dim gray (agent not running)
-      error → red (rare)
+* **NEXT UP / TODAY** — the soonest reminder or scheduled task, and how many
+  tool calls SENSEI has made for you since midnight (from ``traces.db``).
+  The socket re-reads both stores every 5 s, so a reminder added or fired
+  shows up without a page reload.
 
-* **System chips** — CPU / RAM / disk / battery (via psutil, already a dep);
-  the server pushes these over the same socket every 2 s.
+* **YOUR DAY** — the next few reminders, scheduled tasks and Google
+  Calendar events (calendar cached for a minute, skipped when not connected).
 
-* **Conversation + memory** — *hidden by default* (privacy). They only appear
-  when you click the "show" button, and only while the page is open.
+* **WHAT I DID** — the most recent tool calls, plus live tool events as they
+  land.
+
+* **SCENES** — handled by the voice agent's command handler: Focus toggles
+  her voice and proactive nudges off/on, Study arms a 25-minute break
+  reminder in the local reminder store, and Good night ends the session and
+  leaves the microphone quiet (the same path as a spoken "goodnight"). Focus
+  lifts itself after 25 minutes (or the minutes the page sends), restoring
+  sound and proactive nudges. The panel echoes whatever the agent reports.
+
+The page itself lives in ``static/control_room.html`` (served as-is, no build
+step), so the markup stays editable without touching Python.
 
 Event flow: ``hud_state.publish_event()`` (called by the voice agent and the
 memory tools) → an in-process subscriber in the WebSocket endpoint → the
@@ -50,6 +62,7 @@ import sqlite3
 import sys
 import threading
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +172,175 @@ def _system_stats() -> dict[str, Any]:
     return stats
 
 
+def _parse_local(raw: str) -> datetime | None:
+    """Parse an ISO timestamp into an aware local datetime (None if bad)."""
+    try:
+        when = datetime.fromisoformat(str(raw))
+    except (TypeError, ValueError):
+        return None
+    return when if when.tzinfo is not None else when.astimezone()
+
+
+def _today_count() -> int:
+    """How many things SENSEI did for you since midnight (tool calls)."""
+    try:
+        from sensei import traces
+
+        path: Path = traces._DB_PATH
+    except Exception:
+        return 0
+    if not path.exists():
+        return 0
+    midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM steps WHERE kind = 'tool' AND created_at >= ?",
+                (midnight.isoformat(timespec="seconds"),),
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return 0
+    return int((row or [0])[0] or 0)
+
+
+def _recent_activity(limit: int = 8) -> list[dict[str, Any]]:
+    """The last few tool calls ("what I did"), newest first."""
+    try:
+        from sensei import traces
+
+        path: Path = traces._DB_PATH
+    except Exception:
+        return []
+    if not path.exists():
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            rows = conn.execute(
+                "SELECT name, status, created_at FROM steps WHERE kind = 'tool' "
+                "ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+    return [
+        {"name": name or "", "status": status or "", "at": created_at}
+        for name, status, created_at in rows
+    ]
+
+
+# Calendar reads go to Google over the network, so they're cached: the socket
+# re-reads the agenda every 5 s, and this keeps that to one API call a minute.
+_CALENDAR_TTL_S = 60.0
+_CALENDAR_WINDOW_H = 12
+_calendar_cache: dict[str, Any] = {"at": 0.0, "items": []}
+
+
+def _calendar_events(limit: int = 4) -> list[dict[str, Any]]:
+    """Upcoming Google Calendar events (next few hours), soonest first.
+
+    Cached for a minute so a live dashboard can't hammer the API; an
+    unconfigured or unauthorized calendar contributes nothing at all — it is
+    never a setup nag and never a 500.
+    """
+    now = time.monotonic()
+    if now - float(_calendar_cache["at"]) < _CALENDAR_TTL_S:
+        return list(_calendar_cache["items"])
+    events: list[dict[str, Any]] = []
+    try:
+        from sensei import calendar_client
+
+        service = calendar_client.get_service()
+        if service is not None:
+            start = datetime.now().astimezone()
+            end = start + timedelta(hours=_CALENDAR_WINDOW_H)
+            raw_items = (
+                service.events()
+                .list(
+                    calendarId="primary",
+                    timeMin=start.isoformat(),
+                    timeMax=end.isoformat(),
+                    singleEvents=True,
+                    orderBy="startTime",
+                    maxResults=max(1, int(limit)),
+                )
+                .execute()
+                .get("items", [])
+            )
+            for event in raw_items:
+                when = _parse_local((event.get("start") or {}).get("dateTime") or "")
+                if when is None:
+                    continue  # all-day event — no clock time for the timeline
+                events.append(
+                    {
+                        "kind": "calendar",
+                        "text": (event.get("summary") or "Untitled event").strip(),
+                        "when": when.isoformat(timespec="seconds"),
+                    }
+                )
+    except Exception:
+        logger.debug("Agenda: calendar unavailable", exc_info=True)
+        events = []
+    _calendar_cache["at"] = now
+    _calendar_cache["items"] = events
+    return list(events)
+
+
+def _agenda(limit: int = 6) -> list[dict[str, Any]]:
+    """Upcoming reminders + scheduled tasks, soonest first.
+
+    Both stores are plain local JSON; a missing or broken file just means an
+    empty list (never a 500).
+    """
+    now = datetime.now().astimezone()
+    items: list[dict[str, Any]] = []
+
+    try:
+        from sensei import reminder_store
+
+        for reminder in reminder_store.list_reminders():
+            when = _parse_local(reminder.datetime_iso)
+            if when is not None and when >= now:
+                items.append(
+                    {
+                        "kind": "reminder",
+                        "text": reminder.text,
+                        "when": when.isoformat(timespec="seconds"),
+                    }
+                )
+    except Exception:
+        logger.debug("Agenda: reminders unavailable", exc_info=True)
+
+    try:
+        from sensei import scheduler
+
+        for task in scheduler.list_tasks(include_disabled=False):
+            when = _parse_local(task.next_run or "")
+            if when is not None and when >= now:
+                items.append(
+                    {
+                        "kind": task.schedule_type,
+                        "text": task.text,
+                        "when": when.isoformat(timespec="seconds"),
+                    }
+                )
+    except Exception:
+        logger.debug("Agenda: scheduled tasks unavailable", exc_info=True)
+
+    try:
+        items.extend(_calendar_events())
+    except Exception:
+        logger.debug("Agenda: calendar merge failed", exc_info=True)
+
+    items.sort(key=lambda item: item["when"])
+    return items[:limit]
+
+
 @app.get("/api/state")
 def api_state() -> dict[str, Any]:
     return {
@@ -167,7 +349,49 @@ def api_state() -> dict[str, Any]:
         "conversation": _recent_conversation(),
         "facts": _facts(),
         "wake_word": _wake_model_present(),
+        "today": _today_count(),
+        "agenda": _agenda(),
+        "activity": _recent_activity(),
+        "pipeline": hud_state.read_pipeline(),
     }
+
+
+@app.get("/api/pipeline")
+def api_pipeline(limit: int = 40) -> dict[str, Any]:
+    """Per-turn voice pipeline latency — the trend strip under the stages.
+
+    Reads the same local trace store the agent writes (``pipeline`` table); a
+    missing DB (fresh machine, tracing off) returns an empty trend rather than
+    a 500, and never creates the database from the dashboard side.
+    """
+    empty = {"turns": [], "averages": {}, "count": 0}
+    try:
+        from sensei import traces
+
+        if not traces._DB_PATH.exists():
+            return empty
+        return traces.pipeline_trend(limit=limit)
+    except Exception:
+        return empty
+
+
+@app.get("/api/traces")
+def api_traces(limit: int = 20, days: int = 7) -> dict[str, Any]:
+    """Local turn log — how the last few days actually went.
+
+    Latency percentiles, per-turn model, and per-tool call/failure counts.
+    Read-only and local; the trace store is optional, so a missing/broken DB
+    returns empty structures rather than a 500.
+    """
+    try:
+        from sensei import traces
+
+        return {
+            "summary": traces.summary(days=days),
+            "recent": traces.recent_traces(limit=limit),
+        }
+    except Exception:
+        return {"summary": {}, "recent": []}
 
 
 @app.post("/api/command")
@@ -194,6 +418,10 @@ async def api_command(request: Request) -> dict[str, Any]:
 # fresh system-stats event every 2 s, so the chips stay live with no polling.
 
 _WS_SYSTEM_INTERVAL_S = 2.0
+# Reminders and scheduled tasks live in local JSON, not on the event bus, so the
+# socket re-reads them on this slower clock — fast enough to feel live, cheap
+# enough to run next to a conversation.
+_WS_AGENDA_INTERVAL_S = 5.0
 
 
 @app.websocket("/ws")
@@ -218,12 +446,27 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 
         async def _pump() -> None:
             # Push HUD events as they arrive; every 2 s of silence push a
-            # fresh system-stats event so the chips stay live with no polling.
+            # fresh system-stats event, and every 5 s a fresh agenda (today's
+            # count, upcoming reminders/tasks, last turn's stage timings) so
+            # the page is live without polling.
+            last_agenda = time.monotonic()
             while True:
                 try:
                     event = await asyncio.wait_for(q.get(), timeout=_WS_SYSTEM_INTERVAL_S)
                 except asyncio.TimeoutError:
                     event = {"type": "system", "data": _system_stats()}
+                    if time.monotonic() - last_agenda >= _WS_AGENDA_INTERVAL_S:
+                        last_agenda = time.monotonic()
+                        await websocket.send_json(event)
+                        # sqlite + two JSON reads — keep them off the loop.
+                        event = {
+                            "type": "agenda",
+                            "data": {
+                                "today": await asyncio.to_thread(_today_count),
+                                "agenda": await asyncio.to_thread(_agenda),
+                                "pipeline": hud_state.read_pipeline(),
+                            },
+                        }
                 await websocket.send_json(event)
 
         async def _watch() -> None:
@@ -259,611 +502,27 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 
 # ── Page ─────────────────────────────────────────────────────────────────────
 
-_PAGE = """<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>SENSEI — HUD</title>
-<style>
-  :root {
-    --bg: #0b0e14; --panel: #121722; --line: #1f2a3d; --txt: #dbe4f0; --dim: #64748b;
-    --idle: #4a9eff; --listening: #38e1c4; --thinking: #f0b45c; --speaking: #4ade80;
-    --init: #a78bfa; --offline: #5a6472; --error: #ef4444;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  /* The hidden attribute must always win: panels like .private set display:grid,
-     which would otherwise override the UA's `[hidden]{display:none}` and make
-     "Hide conversation & memory" a no-op. !important beats any class rule. */
-  [hidden] { display: none !important; }
-  body { background: var(--bg); color: var(--txt); font-family: "Segoe UI", system-ui, sans-serif;
-         min-height: 100vh; display: flex; align-items: center; justify-content: center; }
-  .stage { width: min(600px, 92vw); text-align: center; padding: 44px 0; }
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+_PAGE_PATH = _STATIC_DIR / "control_room.html"
+_page_cache: str | None = None
 
-  /* ── The orb ───────────────────────────────────────────
-     Colors + pulse speed are driven by the JS animation engine (targets→lerp,
-     see script) through CSS variables — CSS only provides the shape, the
-     pulse keyframes and the one-shot pop. */
-  .orb { width: 240px; height: 240px; border-radius: 50%; margin: 0 auto 32px; position: relative;
-         background: radial-gradient(circle at 35% 35%, #242e44, #0d121c 72%);
-         box-shadow: 0 0 90px var(--orb-glow), inset 0 0 42px rgba(0,0,0,.55);
-         animation: pulse var(--pulse-s, 4s) ease-in-out infinite; }
-  .orb::after { content: ""; position: absolute; inset: 16%; border-radius: 50%;
-         background: radial-gradient(circle, var(--orb-core), transparent 70%); opacity: .55; }
-  .orb[data-state="offline"] { animation: none; }
-  .orb[data-state="speaking"]::before { content: ""; position: absolute; inset: 0; border-radius: 50%;
-                                   border: 2px solid var(--orb-core);
-                                   animation: wave 1.6s ease-out infinite; }
-  /* Particle layer — origin is the orb centre; flecks are absolutely placed */
-  #fx { position: absolute; left: 50%; top: 50%; pointer-events: none; }
-  #fx i { position: absolute; width: 5px; height: 5px; border-radius: 50%;
-          background: #a7c4ff; box-shadow: 0 0 6px #a7c4ff; }
-  /* One-shot pop on live events (class is added+removed by JS) */
-  .orb.pop { animation: pop .45s ease; }
-  @keyframes pop { 0% { transform: scale(1); } 35% { transform: scale(1.14); } 100% { transform: scale(1); } }
-  @keyframes pulse {
-    0%, 100% { box-shadow: 0 0 42px var(--orb-glow), inset 0 0 42px rgba(0,0,0,.55); }
-    50%      { box-shadow: 0 0 165px var(--orb-glow), inset 0 0 42px rgba(0,0,0,.55); }
-  }
-  @keyframes wave { 0% { transform: scale(1); opacity: .8; } 100% { transform: scale(1.6); opacity: 0; } }
 
-  .status { font-size: 22px; letter-spacing: 8px; font-weight: 600; }
-  .sub { color: var(--dim); font-size: 13px; margin-top: 8px; }
-  /* Live activity line — which tool SENSEI is running right now */
-  .activity { margin-top: 16px; font-size: 13px; letter-spacing: 1px; min-height: 18px;
-              color: var(--thinking); font-weight: 600; }
-  .activity.done { color: var(--speaking); }
-  .activity.error { color: var(--error); }
-
-  /* ── Page controls: mute / mic / end session ─────────────────────── */
-  .controls { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 24px; }
-  .controls button { background: var(--panel); color: var(--dim); border: 1px solid var(--line);
-                     border-radius: 999px; padding: 9px 18px; font-size: 12px; letter-spacing: 1px;
-                     cursor: pointer; }
-  .controls button:hover { color: var(--txt); border-color: #2e3d55; }
-  .controls button.on { color: var(--listening); border-color: var(--listening); }
-  .controls button.end:hover { color: var(--error); border-color: var(--error); }
-  .controls button:disabled { opacity: .45; cursor: default; }
-
-  /* ── System chips ─────────────────────────────────────── */
-  .sys { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 38px; }
-  .chip { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-          padding: 10px 14px; min-width: 92px; }
-  .chip span { display: block; font-size: 10px; letter-spacing: 2px; color: var(--dim); margin-bottom: 4px; }
-  .chip b { font-size: 17px; font-variant-numeric: tabular-nums; }
-  .chip .mini { height: 4px; background: #0e1420; border-radius: 2px; overflow: hidden; margin-top: 6px; }
-  .chip .mini > div { height: 100%; background: var(--listening); }
-  .chip.warn .mini > div { background: var(--thinking); }
-
-  /* ── Privacy: hidden until the reveal button is clicked ── */
-  .reveal { margin-top: 30px; background: transparent; color: var(--dim);
-            border: 1px solid var(--line); padding: 9px 20px; border-radius: 999px;
-            font-size: 12px; letter-spacing: 1px; cursor: pointer; }
-  .reveal:hover { color: var(--txt); border-color: #2e3d55; }
-  .private { margin-top: 26px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; text-align: left; }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
-  .panel h2 { font-size: 10px; letter-spacing: 3px; color: var(--dim); margin-bottom: 10px; font-weight: 600; }
-  #conv { max-height: 42vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-  .turn { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); font-size: 13px; line-height: 1.45; }
-  .turn .who { font-size: 10px; letter-spacing: 2px; margin-bottom: 3px; }
-  .turn .who .when { color: var(--dim); font-size: 9px; letter-spacing: 1px; margin-left: 8px; font-weight: 400; }
-  .turn.user { border-left: 3px solid var(--listening); }  .turn.user .who { color: var(--listening); }
-  .turn.sensei { border-left: 3px solid var(--thinking); } .turn.sensei .who { color: var(--thinking); }
-  #facts { display: flex; flex-direction: column; gap: 6px; max-height: 42vh; overflow-y: auto; }
-  .fact { font-size: 12px; padding: 6px 8px; border-radius: 6px; background: #0e1420; }
-  .fact .cat { color: var(--speaking); font-size: 9px; letter-spacing: 1px; margin-right: 6px; }
-  .empty { color: var(--dim); font-size: 12px; font-style: italic; }
-  /* ── Reasoning panel (opt-in "Show reasoning") ────────────────────── */
-  #reasoningPanel { margin-top: 14px; text-align: left; }
-  #reasoning { max-height: 34vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
-  .thought { font-size: 12px; line-height: 1.6; color: var(--dim); font-style: italic;
-             border-left: 2px solid var(--thinking); padding: 7px 11px;
-             background: #0e1420; border-radius: 0 8px 8px 0; }
-  .thought .when { display: block; font-style: normal; font-size: 9px; letter-spacing: 2px;
-                   color: var(--thinking); margin-bottom: 3px; }
-  .thought.live { border-color: var(--init); animation: thinkPulse 1.2s ease-in-out infinite; }
-  @keyframes thinkPulse { 0%, 100% { border-color: var(--init); } 50% { border-color: var(--thinking); } }
-  #alertBanner { margin-top: 12px; max-width: 420px; padding: 8px 14px; font-size: 12px;
-    color: #f0b45c; background: rgba(240,180,92,.08); border: 1px solid rgba(240,180,92,.35);
-    border-radius: 999px; text-align: center; }
-  @media (max-width: 640px) { .private { grid-template-columns: 1fr; } }
-</style>
-</head>
-<body>
-<div class="stage">
-  <div class="orb" id="orb" data-state="offline"><div id="fx"></div></div>
-  <div class="status" id="status">OFFLINE</div>
-  <div class="sub" id="sub">SENSEI isn't running — start the console to wake her</div>
-  <div class="alert" id="alertBanner" hidden></div>
-  <div class="activity" id="activity"></div>
-  <div class="sys" id="sys"></div>
-  <div class="controls" id="controls" hidden>
-    <button id="btnMic" class="on">MIC ON</button>
-    <button id="btnSpeak" class="on">SOUND ON</button>
-    <button id="btnEnd" class="end">END SESSION</button>
-  </div>
-  <button id="reveal" class="reveal">Show conversation &amp; memory</button>
-  <div id="private" class="private" hidden>
-    <section class="panel"><h2>CONVERSATION</h2><div id="conv"></div></section>
-    <section class="panel"><h2>MEMORY</h2><div id="facts"></div></section>
-  </div>
-  <button id="revealReasoning" class="reveal">Show reasoning</button>
-  <div id="reasoningPanel" class="panel" hidden>
-    <h2>SILENT REASONING</h2>
-    <div id="reasoning"></div>
-  </div>
-</div>
-<script>
-  const esc = s => s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-  const orb = document.getElementById("orb");
-  const statusEl = document.getElementById("status");
-  const subEl = document.getElementById("sub");
-  const alertEl = document.getElementById("alertBanner");
-  let alertTimer = null;
-  function showAlert(text) {
-    alertEl.textContent = text;
-    alertEl.hidden = false;
-    clearTimeout(alertTimer);
-    alertTimer = setTimeout(() => { alertEl.hidden = true; }, 15000);
-  }
-  const sysEl = document.getElementById("sys");
-  const revealBtn = document.getElementById("reveal");
-  const privateEl = document.getElementById("private");
-  const convEl = document.getElementById("conv");
-  const factsEl = document.getElementById("facts");
-  const revealReasoningBtn = document.getElementById("revealReasoning");
-  const reasoningPanelEl = document.getElementById("reasoningPanel");
-  const reasoningEl = document.getElementById("reasoning");
-  const activityEl = document.getElementById("activity");
-  const controlsEl = document.getElementById("controls");
-  const btnMic = document.getElementById("btnMic");
-  const btnSpeak = document.getElementById("btnSpeak");
-  const btnEnd = document.getElementById("btnEnd");
-
-  const LABELS = {
-    idle:         ["STANDBY",   "Waiting for you, boss"],
-    listening:    ["LISTENING", "I can hear you"],
-    thinking:     ["THINKING",  "Working on it"],
-    speaking:     ["SPEAKING",  "On it, boss"],
-    initializing: ["BOOTING",   "Starting up"],
-    ambient:      ["AMBIENT",   "Listening for you, boss — say \\"SENSEI\\" or tap Caps Lock"],
-    quiet:        ["QUIET",     "Microphone off — tap Caps Lock to wake me"],
-    offline:      ["OFFLINE",   "SENSEI isn't running — start the console to wake her"],
-    error:        ["ERROR",     "Something went wrong"],
-  };
-
-  let last = null;
-  let revealed = false;
-  // Reasoning panel state: SENSEI's silent scratchpad, streamed live while
-  // she thinks. Opt-in display only — events are never persisted anywhere.
-  let reasoningOn = false;
-  let thoughtBlocks = [];   // completed reasoning blocks [{text, ts}]
-  let currentThought = "";  // reasoning streaming in right now
-  let currentThoughtTs = 0;
-  // Bumped by every live in-process event (state/conversation/memory). System
-  // pushes don't count — they also flow in standalone mode where the WS has
-  // no agent events, and there the slow poll must keep running.
-  let lastLiveTs = 0;
-
-  // ── Animation engine — the Jarvis-Orb “targets → lerp” pattern ─────────
-  // Each frame we nudge a small set of animated values (glow colour, core
-  // colour, alphas, pulse speed, scale) toward *targets* at a fixed lerp
-  // factor, then write them onto CSS variables. State changes set the base
-  // targets; one-shot events (memory saved, turn added, …) override them for
-  // a moment with a flash profile, then fall back to base — the lerp smooths
-  // the whole journey (same trick as the original orb.js render loop).
-  const PALETTE = {
-    idle:         { glow: [74,158,255],   core: [74,158,255],   glowA: .35, coreA: .50, pulse: 4.0, scale: 1.00 },
-    listening:    { glow: [56,225,196],   core: [56,225,196],   glowA: .50, coreA: .65, pulse: 1.1, scale: 1.00 },
-    thinking:     { glow: [240,180,92],   core: [240,180,92],   glowA: .45, coreA: .60, pulse: 2.0, scale: 1.00 },
-    speaking:     { glow: [74,222,128],   core: [74,222,128],   glowA: .50, coreA: .65, pulse: 1.4, scale: 1.00 },
-    initializing: { glow: [167,139,250],  core: [167,139,250],  glowA: .40, coreA: .55, pulse: 2.6, scale: 1.00 },
-    ambient:      { glow: [124,92,201],   core: [147,112,222],  glowA: .32, coreA: .45, pulse: 5.5, scale: 1.00 },
-    quiet:        { glow: [58,64,78],     core: [70,76,92],     glowA: .22, coreA: .30, pulse: 0.0, scale: .92 },
-    offline:      { glow: [90,100,114],   core: [90,100,114],   glowA: .28, coreA: .40, pulse: 0.0, scale: 1.00 },
-    error:        { glow: [239,68,68],    core: [239,68,68],    glowA: .50, coreA: .65, pulse: 0.6, scale: 1.00 },
-  };
-  // One-shot event triggers — jarvis style: violet flash + absorb particles
-  // on memory save, cyan ripple on a new turn, dim shrink on memory clear.
-  const FX = {
-    memory:       { glow: [186,150,255], core: [186,120,255], glowA: .85, coreA: .80, pulse: .9, scale: 1.12, dur: 1500, particles: true },
-    memoryClear:  { glow: [130,140,158], core: [110,120,140], glowA: .45, coreA: .45, pulse: 1.6, scale: .88,  dur: 900 },
-    conversation: { glow: [56,225,196],  core: [56,225,196],  glowA: .75, coreA: .70, pulse: 1.0, scale: 1.06, dur: 800 },
-  };
-
-  const lerp = (a, b, k) => a + (b - a) * k;
-  const lerpV = (a, b, k) => [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)];
-  const copyOf = o => ({ glow: o.glow.slice(), core: o.core.slice(), glowA: o.glowA, coreA: o.coreA, pulse: o.pulse, scale: o.scale });
-
-  let baseState = "offline";
-  // Wake-word availability (from /api/state): drives the ambient sub-text so
-  // a missing trained model is visible on the orb, not just in logs.
-  let wakeWordOn = false;
-  let anim = copyOf(PALETTE.offline);
-  let targets = copyOf(PALETTE.offline);
-  let oneShot = null;
-
-  // Controls only make sense while the voice agent is live in this process.
-  // ambient/quiet are standby modes (wake word listening) — no controls.
-  const LIVE_STATES = ["idle", "listening", "thinking", "speaking", "initializing"];
-  let wasLive = false;
-  function setState(state) {
-    baseState = state;
-    orb.dataset.state = state;
-    const [lbl, sub] = LABELS[state] || LABELS.offline;
-    statusEl.textContent = lbl;
-    subEl.textContent = (state === "ambient")
-      ? (wakeWordOn ? "Listening for you - say SENSEI or tap Caps Lock"
-                    : "Listening for Caps Lock - wake word off (no trained model yet)")
-      : sub;
-    if (!oneShot) targets = copyOf(PALETTE[state] || PALETTE.offline);
-    const live = LIVE_STATES.indexOf(state) >= 0;
-    if (live && !wasLive) sendCommand("status");
-    wasLive = live;
-    controlsEl.hidden = !live;
-  }
-
-  // One-shot event trigger: override targets for `dur` ms, then fall back to
-  // the current state's base targets (jarvis's animationTime → resetToIdle).
-  function trigger(name) {
-    const fx = FX[name];
-    if (!fx) return;
-    targets = copyOf(fx);
-    if (fx.particles) spawnAbsorb();
-    oneShot = { t: fx.dur };
-    popOrb();
-  }
-
-  function popOrb() {
-    // Instant scale bump so a state change is visible even between pulses.
-    orb.classList.remove("pop");
-    void orb.offsetWidth;  // force reflow so the animation restarts
-    orb.classList.add("pop");
-    setTimeout(() => orb.classList.remove("pop"), 500);
-  }
-
-  // ── Absorb particles — memory saved → flecks drawn into the orb ─────────
-  const fxEl = document.getElementById("fx");
-  let particles = [];
-  function spawnAbsorb(n) {
-    n = n || 14;
-    for (let i = 0; i < n; i++) {
-      const el = document.createElement("i");
-      fxEl.appendChild(el);
-      const ang = Math.random() * Math.PI * 2;
-      const r = 138 + Math.random() * 42;  // just outside the 120px orb radius
-      particles.push({
-        x: Math.cos(ang) * r, y: Math.sin(ang) * r,
-        vx: -Math.cos(ang) * r * 1.2, vy: -Math.sin(ang) * r * 1.2,  // inward, jarvis-style
-        opacity: 0.8, el,
-      });
-    }
-  }
-  function updateParticles(dt) {
-    const damp = Math.pow(0.985, dt * 60);   // jarvis's per-frame position damp
-    for (let i = particles.length - 1; i >= 0; i--) {
-      const p = particles[i];
-      p.x += p.vx * dt; p.y += p.vy * dt;
-      p.x *= damp; p.y *= damp;
-      p.opacity *= Math.pow(0.992, dt * 60);
-      p.el.style.left = p.x + "px";
-      p.el.style.top = p.y + "px";
-      p.el.style.opacity = p.opacity.toFixed(3);
-      if (Math.hypot(p.x, p.y) < 4 || p.opacity < 0.02) { p.el.remove(); particles.splice(i, 1); }
-    }
-  }
-
-  // ── Render loop: nudge anim toward targets, write CSS vars, render FX ───
-  let lastFrame = performance.now();
-  function tick(now) {
-    const dt = Math.min(0.05, (now - lastFrame) / 1000);
-    lastFrame = now;
-    const k = 1 - Math.pow(0.97, dt * 60);   // ~0.03/frame at 60fps — smooth
-    anim.glow = lerpV(anim.glow, targets.glow, k);
-    anim.core = lerpV(anim.core, targets.core, k);
-    anim.glowA = lerp(anim.glowA, targets.glowA, k);
-    anim.coreA = lerp(anim.coreA, targets.coreA, k);
-    anim.pulse = lerp(anim.pulse, targets.pulse, k);
-    anim.scale = lerp(anim.scale, targets.scale, k);
-    orb.style.setProperty("--orb-glow", "rgba(" + anim.glow.join(",") + "," + anim.glowA.toFixed(3) + ")");
-    orb.style.setProperty("--orb-core", "rgba(" + anim.core.join(",") + "," + anim.coreA.toFixed(3) + ")");
-    orb.style.setProperty("--pulse-s", anim.pulse.toFixed(2) + "s");
-    orb.style.transform = "scale(" + anim.scale.toFixed(3) + ")";
-    updateParticles(dt);
-    if (oneShot) {
-      oneShot.t -= dt * 1000;
-      if (oneShot.t <= 0) { oneShot = null; targets = copyOf(PALETTE[baseState] || PALETTE.offline); }
-    }
-    requestAnimationFrame(tick);
-  }
-  requestAnimationFrame(tick);
-
-  function chipsHTML(s) {
-    const mk = (label, pct, val) => {
-      const cls = pct > 85 ? ' class="warn"' : "";
-      return '<div class="chip' + (pct > 85 ? " warn" : "") + '"><span>' + label + '</span><b' + cls + '>' +
-             val + '</b><div class="mini"><div style="width:' + Math.min(100, Math.max(0, pct)) + '%"></div></div></div>';
-    };
-    let h = mk("CPU", s.cpu_percent, s.cpu_percent + "%");
-    h += mk("RAM", s.ram_percent, s.ram_used_gb + " / " + s.ram_total_gb + " GB");
-    h += mk("DISK", s.disk_percent, s.disk_percent + "%");
-    if (s.battery_percent != null)
-      h += mk("BATT", s.battery_percent, s.battery_percent + "%" + (s.battery_charging ? " +" : ""));
-    return h;
-  }
-
-  function fmtTime(ts) {
-    if (!ts) return "";
-    const d = new Date(ts);
-    if (isNaN(d.getTime())) return "";
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  }
-
-  function convHTML(items) {
-    if (!items.length) return '<div class="empty">No conversation yet this session.</div>';
-    return items.map(t => {
-      const who = t.role === "user" ? "YOU" : "SENSEI";
-      const cls = t.role === "user" ? "user" : "sensei";
-      const when = fmtTime(t.ts || t.created_at);
-      return '<div class="turn ' + cls + '"><div class="who">' + who +
-             (when ? '<span class="when">' + when + "</span>" : "") +
-             "</div>" + esc(t.text) + "</div>";
-    }).join("");
-  }
-
-  function factsHTML(items) {
-    if (!items.length) return '<div class="empty">Nothing remembered yet.</div>';
-    return items.map(f =>
-      '<div class="fact"><span class="cat">' + esc((f.category || "fact").toUpperCase()) + '</span>' +
-      esc(f.text) + "</div>").join("");
-  }
-
-  function renderPrivate() {
-    const pinned = convEl.scrollHeight - convEl.scrollTop - convEl.clientHeight < 40;
-    convEl.innerHTML = convHTML(last.conversation || []);
-    factsEl.innerHTML = factsHTML(last.facts || []);
-    if (pinned) convEl.scrollTop = convEl.scrollHeight;
-  }
-
-  revealBtn.onclick = () => {
-    revealed = !revealed;
-    privateEl.hidden = !revealed;
-    revealBtn.textContent = revealed ? "Hide conversation & memory" : "Show conversation & memory";
-    if (revealed && last) renderPrivate();
-  };
-
-  // ── Reasoning panel ───────────────────────────────────────────────────
-  function closeThoughtBlock() {
-    if (currentThought) {
-      thoughtBlocks.push({ text: currentThought, ts: currentThoughtTs || Date.now() });
-      if (thoughtBlocks.length > 8) thoughtBlocks.shift();
-      currentThought = "";
-      currentThoughtTs = 0;
-      if (reasoningOn) renderReasoning();
-    }
-  }
-
-  function renderReasoning() {
-    let html = "";
-    for (const b of thoughtBlocks) {
-      const when = new Date(b.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      html += '<div class="thought"><span class="when">THOUGHTS · ' + when + '</span>' + esc(b.text) + "</div>";
-    }
-    if (currentThought) {
-      html += '<div class="thought live"><span class="when">THOUGHTS · NOW</span>' + esc(currentThought) + "</div>";
-    }
-    if (!html) {
-      html = '<div class="empty">Reasoning streams here while SENSEI thinks — opt-in, never stored.</div>';
-    }
-    reasoningEl.innerHTML = html;
-    reasoningEl.scrollTop = reasoningEl.scrollHeight;
-  }
-
-  revealReasoningBtn.onclick = () => {
-    reasoningOn = !reasoningOn;
-    reasoningPanelEl.hidden = !reasoningOn;
-    revealReasoningBtn.textContent = reasoningOn ? "Hide reasoning" : "Show reasoning";
-    if (reasoningOn) renderReasoning();
-  };
-
-  // ── Live activity line — the tool SENSEI is running right now ──────
-  const TOOL_LABELS = {
-    get_weather: "checking the weather",
-    get_stock_price: "checking a stock price",
-    get_news_headlines: "fetching the news",
-    search_wikipedia: "looking something up",
-    search_web: "searching the web",
-    convert_currency: "checking an exchange rate",
-    detect_my_location: "finding your location",
-    get_local_time: "checking the time",
-    set_reminder: "setting a reminder",
-    set_timer: "setting a timer",
-    take_note: "saving a note",
-    read_notes: "reading your notes",
-    search_memory: "searching memory",
-    store_memory: "saving a memory",
-    list_memories: "listing memories",
-    open_browser_tabs: "opening browser tabs",
-    open_application: "opening an app",
-    generate_password: "generating a password",
-    get_system_info: "checking your system",
-  };
-  function humanizeTool(name) {
-    const label = TOOL_LABELS[name];
-    if (label) return label;
-    return name.replace(/_/g, " ")
-             .split(" ")
-             .map(w => w ? w[0].toUpperCase() + w.slice(1) : w)
-             .join(" ");
-  }
-  let activityTimer = null;
-  function showActivity(text, cls) {
-    activityEl.textContent = text;
-    activityEl.className = "activity" + (cls ? " " + cls : "");
-    if (activityTimer) clearTimeout(activityTimer);
-    activityTimer = setTimeout(() => {
-      activityEl.textContent = "";
-      activityEl.className = "activity";
-    }, 3500);
-  }
-
-  // ── Page controls — only when SENSEI runs in this process (console) ─
-  let micOn = true;
-  let speakOn = true;
-  function setControlState(mic, speak) {
-    micOn = mic;
-    speakOn = speak;
-    btnMic.textContent = micOn ? "MIC ON" : "MIC OFF";
-    btnMic.classList.toggle("on", micOn);
-    btnSpeak.textContent = speakOn ? "SOUND ON" : "MUTED";
-    btnSpeak.classList.toggle("on", speakOn);
-  }
-  async function sendCommand(action, payload) {
-    try {
-      const r = await fetch("/api/command", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: action, payload: payload || {} }),
-      });
-      const data = await r.json();
-      if (data.ok && (data.mic !== undefined || data.speak !== undefined)) {
-        setControlState(
-          data.mic !== undefined ? data.mic : micOn,
-          data.speak !== undefined ? data.speak : speakOn
-        );
-      }
-      return data;
-    } catch (e) {
-      return { ok: false, error: "network" };
-    }
-  }
-  btnMic.onclick = () => sendCommand("mic", { enabled: !micOn });
-  btnSpeak.onclick = () => sendCommand("speak", { enabled: !speakOn });
-  btnEnd.onclick = async () => {
-    btnEnd.disabled = true;
-    btnEnd.textContent = "ENDING...";
-    await sendCommand("end_session");
-  };
-
-  // ── Live WebSocket stream (the fast path) ──────────────────────────────
-  // The dashboard server pushes events as they happen: a snapshot on connect,
-  // SENSEI's state / conversation turns / memory events when the agent runs
-  // in this process (console mode), and system stats every 2 s.
-  function handleEvent(ev) {
-    switch (ev.type) {
-      case "snapshot":
-        lastLiveTs = Date.now();
-        last = ev.data;
-        wakeWordOn = !!(ev.data && ev.data.wake_word);
-        setState(last.agent_state);
-        sysEl.innerHTML = chipsHTML(last.system);
-        if (revealed) renderPrivate();
-        break;
-      case "state":
-        lastLiveTs = Date.now();
-        setState(ev.state);
-        popOrb();
-        if (last) last.agent_state = ev.state;
-        break;
-      case "system":
-        // System stats don't count as "live" — they arrive every 2s even
-        // when SENSEI isn't running, which prevents reconcile() from
-        // falling back to /api/state when the agent stops publishing.
-        if (last) last.system = ev.data;
-        sysEl.innerHTML = chipsHTML(ev.data);
-        break;
-      case "conversation":
-        // A turn item landed — the reasoning for that turn is complete.
-        closeThoughtBlock();
-        lastLiveTs = Date.now();
-        trigger("conversation");
-        if (last) (last.conversation = last.conversation || []).push({ role: ev.role, text: ev.text, ts: Date.now() });
-        if (revealed) renderPrivate();
-        break;
-      case "tool":
-        // Live activity line — which tool SENSEI is running.
-        if (ev.status === "started") showActivity("RUNNING · " + humanizeTool(ev.name || "tool"));
-        else if (ev.status === "done") showActivity("DONE · " + humanizeTool(ev.name || "tool"), "done");
-        else if (ev.status === "error") showActivity("TOOL ERROR · " + humanizeTool(ev.name || "tool"), "error");
-        break;
-      case "reasoning":
-        // Live scratchpad chunks from the LLM (in-process console mode only).
-        lastLiveTs = Date.now();
-        currentThought += ev.text || "";
-        currentThoughtTs = currentThoughtTs || Date.now();
-        if (reasoningOn) renderReasoning();
-        break;
-      case "memory":
-        lastLiveTs = Date.now();
-        trigger("memory");   // violet flash + absorb particles
-        if (last) (last.facts = last.facts || []).unshift({ text: ev.text, category: ev.category || "" });
-        if (revealed) renderPrivate();
-        break;
-      case "memory_clear":
-        lastLiveTs = Date.now();
-        trigger("memoryClear");
-        if (last) { last.conversation = []; last.facts = []; }
-        if (revealed) renderPrivate();
-        thoughtBlocks = [];
-        currentThought = "";
-        currentThoughtTs = 0;
-        if (reasoningOn) renderReasoning();
-        break;
-      case "alert":
-        // Non-fatal warning from the agent (e.g. low memory) — amber line.
-        showAlert(ev.text || "Heads up, boss.");
-        break;
-    }
-  }
-
-  function connectWS() {
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(proto + "//" + location.host + "/ws");
-    ws.onopen = () => { setWSStatus(true); };
-    ws.onmessage = (e) => { try { handleEvent(JSON.parse(e.data)); } catch (_) {} };
-    ws.onclose = () => { setWSStatus(false); setTimeout(connectWS, 3000); };
-    ws.onerror = () => { setWSStatus(false); };
-  }
-
-  // ── HTTP fallback poll ────────────────────────────────────────────────
-  // Always poll /api/state every 3s.  In console mode the WebSocket is
-  // the fast path, but if the WS fails to connect or drops, the HTTP
-  // poll keeps the page alive.  On the first call, force-fetch regardless
-  // of lastLiveTs so the page shows the real state immediately.
-  // Always poll when state is OFFLINE — the snapshot might arrive before
-  // the voice agent has written the state file, so we need to keep
-  // checking until a real state appears.
-  let _firstReconcile = true;
-  async function reconcile() {
-    if (!_firstReconcile && baseState !== "offline" && Date.now() - lastLiveTs < 10000) return;
-    _firstReconcile = false;
-    try {
-      const r = await fetch("/api/state?_=" + Date.now());
-      const data = await r.json();
-      last = data;
-      wakeWordOn = !!data.wake_word;
-      setState(data.agent_state);
-      sysEl.innerHTML = chipsHTML(data.system);
-      if (revealed) renderPrivate();
-    } catch (e) { /* WS owns the live view; transient errors are fine */ }
-  }
-  reconcile();
-  setInterval(reconcile, 3000);
-  connectWS();
-
-  // ── Connection status indicator ───────────────────────────────────────
-  // Small dot (top-right corner) shows WebSocket connection health.
-  const statusDot = document.createElement("div");
-  statusDot.style.cssText = "position:fixed;top:12px;right:12px;width:10px;height:10px;border-radius:50%;background:#ef4444;z-index:999;transition:background .3s";
-  statusDot.title = "WebSocket: disconnected";
-  document.body.appendChild(statusDot);
-  function setWSStatus(connected) {
-    statusDot.style.background = connected ? "#4ade80" : "#ef4444";
-    statusDot.title = "WebSocket: " + (connected ? "connected" : "disconnected");
-  }
-</script>
-</body>
-</html>
-"""
+def _page() -> str:
+    """The control-room page, read once from ``static/control_room.html``."""
+    global _page_cache
+    if _page_cache is None:
+        try:
+            _page_cache = _PAGE_PATH.read_text(encoding="utf-8")
+        except OSError:
+            logger.exception("Control room page missing at %s", _PAGE_PATH)
+            _page_cache = (
+                "<!DOCTYPE html><html><head><title>SENSEI Control Room</title></head>"
+                "<body style='background:#050810;color:#E6EDF3;"
+                "font-family:system-ui;padding:40px'>"
+                "<h1>SENSEI</h1><p>Dashboard page missing: "
+                "static/control_room.html</p></body></html>"
+            )
+    return _page_cache
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -872,7 +531,7 @@ def index() -> HTMLResponse:
     # browser can never serve a stale cached copy.
     import time as _time
     _v = str(int(_time.time()))
-    page = _PAGE.replace("</head>", f'<meta http-equiv="Cache-Control" content="no-cache"><!--v{_v}--></head>')
+    page = _page().replace("</head>", f'<meta http-equiv="Cache-Control" content="no-cache"><!--v{_v}--></head>')
     resp = HTMLResponse(page)
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
     resp.headers["Pragma"] = "no-cache"
@@ -891,6 +550,17 @@ def _port_free(host: str, port: int) -> bool:
             return True
         except OSError:
             return False
+
+
+def _standby_pid() -> int | None:
+    """PID of the running standby (it hosts the HUD from login), if any."""
+    try:
+        from sensei.hud_state import _STORE_DIR
+
+        pid = int((_STORE_DIR / "sensei_standby.lock").read_text().strip() or "0")
+    except Exception:
+        return None
+    return pid or None
 
 
 def _kill_stale_hud(host: str, port: int) -> bool:
@@ -921,6 +591,17 @@ def _kill_stale_hud(host: str, port: int) -> bool:
                     # Don't kill our own process
                     if pid == os.getpid():
                         continue
+                    if pid == _standby_pid():
+                        # The standby owns this HUD and starts it at login.
+                        # Killing it would also kill the wake word + Caps Lock
+                        # hook, so reuse it: the page reads the same state file
+                        # and the timing mirror, so it still follows the agent.
+                        logger.info(
+                            "HUD on port %s is hosted by the standby (PID %d) — reusing it",
+                            port,
+                            pid,
+                        )
+                        return False
                     logger.warning(
                         "Killing stale HUD process on port %s (PID %d)", port, pid,
                     )
@@ -986,8 +667,8 @@ def start_in_thread(
     The thread dies with the process, so SENSEI and her HUD start and stop
     together. When the port is already in use by a stale process (e.g. a
     previous session that didn't clean up), the stale process is killed and
-    a fresh HUD is started. Only when the port is genuinely occupied by
-    another *live* process does it fall back to opening the existing page.
+    a fresh HUD is started. A standby-hosted HUD is never killed — it is
+    reused — and any other live owner falls back to opening the existing page.
     """
     # Clear any stale state file left by a previous session that didn't
     # clean up properly (e.g. killed with taskkill).  Without this, the
