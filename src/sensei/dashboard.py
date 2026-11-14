@@ -429,7 +429,26 @@ async def api_command(request: Request) -> dict[str, Any]:
 # The fact store is a normal read-write connection here (unlike the read-only
 # HUD views above), because this is the one place sync is allowed to write.
 
+_ENV_LOADED = False
+
+
 def _phone_token() -> str:
+    """Shared secret for the phone surface; empty means the surface is closed.
+
+    ``console`` reaches here through ``sensei.config``, which loads .env, but a
+    standalone ``sensei dashboard`` does not — so read .env the first time a
+    token is needed, otherwise a configured token would look unset and the HUD
+    would bind localhost only.
+    """
+    global _ENV_LOADED
+    if not _ENV_LOADED:
+        _ENV_LOADED = True
+        try:
+            from dotenv import load_dotenv
+
+            load_dotenv(Path(__file__).resolve().parent.parent.parent / ".env", override=True)
+        except Exception:  # python-dotenv is a dependency, but never fatal here
+            pass
     return os.environ.get(_PHONE_TOKEN_ENV, "").strip()
 
 
