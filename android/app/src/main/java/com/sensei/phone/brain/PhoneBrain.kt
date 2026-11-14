@@ -1,0 +1,111 @@
+package com.sensei.phone.brain
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The agent loop that runs on the phone.
+ *
+ * One turn = one user message in, one spoken reply out. Tool calls are resolved
+ * locally and fed back to the model until it produces text (or gives up after
+ * [MAX_ROUNDS]).
+ */
+class PhoneBrain(
+    private val client: GeminiClient,
+    private val registry: ToolRegistry,
+    private val backend: Backend = Backend.PHONE,
+) {
+    private val history = mutableListOf<JSONObject>()
+
+    suspend fun ask(userText: String): String {
+        history += userMessage(userText)
+        trimHistory()
+
+        repeat(MAX_ROUNDS) {
+            val reply = client.generate(
+                system = buildSystemPrompt(),
+                contents = JSONArray(history),
+                declarations = registry.declarationsFor(backend),
+            )
+
+            // Echo the model turn back so the next request has the full pair.
+            history += JSONObject()
+                .put("role", "model")
+                .put("parts", reply.content.optJSONArray("parts") ?: JSONArray())
+
+            val calls = reply.functionCalls
+            if (calls.isEmpty()) {
+                return reply.text?.takeIf { it.isNotBlank() }
+                    ?: "I understood you but didn't get any words back. Ask me again?"
+            }
+
+            val responses = JSONArray()
+            for (call in calls) {
+                val tool = registry.find(call.name, backend)
+                val result = tool?.run(call.args)
+                    ?: "That tool isn't available in this mode."
+                responses.put(
+                    JSONObject().put(
+                        "functionResponse",
+                        JSONObject()
+                            .put("name", call.name)
+                            .put("response", JSONObject().put("result", result)),
+                    ),
+                )
+            }
+            history += JSONObject().put("role", "user").put("parts", responses)
+            trimHistory()
+        }
+
+        return "I kept going in circles on that one. Mind rephrasing?"
+    }
+
+    private suspend fun buildSystemPrompt(): String {
+        val facts = runCatching { registry.recentFactsForPrompt(8) }.getOrDefault(emptyList())
+        val memory = if (facts.isEmpty()) {
+            "You have no stored memories about the user yet."
+        } else {
+            "Things you remember about the user:\n" + facts.joinToString("\n") { "- $it" }
+        }
+        return BASE_PROMPT + "\n\n" + memory
+    }
+
+    private fun userMessage(text: String): JSONObject =
+        JSONObject()
+            .put("role", "user")
+            .put("parts", JSONArray().put(JSONObject().put("text", text)))
+
+    /**
+     * Keep the request bounded, and start it on a plain user message so the API
+     * never sees an orphaned functionResponse.
+     */
+    private fun trimHistory() {
+        while (history.size > MAX_HISTORY) history.removeAt(0)
+        while (history.isNotEmpty() && !isUserText(history.first())) history.removeAt(0)
+    }
+
+    private fun isUserText(message: JSONObject): Boolean {
+        if (message.optString("role") != "user") return false
+        val parts = message.optJSONArray("parts") ?: return false
+        return parts.optJSONObject(0)?.optString("text")?.isNotEmpty() == true
+    }
+
+    private companion object {
+        const val MAX_ROUNDS = 5
+        const val MAX_HISTORY = 20
+
+        val BASE_PROMPT = """
+            You are SENSEI, the user's personal voice assistant, running on their Android phone.
+            Speak in short, natural, spoken sentences. No markdown, no bullet lists, no code blocks.
+            Be direct and a little warm; you may call the user "boss" occasionally, not every sentence.
+
+            Right now you run entirely on the phone. The user's Windows PC is not reachable in this
+            build, so never claim you opened a desktop app, took a screenshot, or touched PC files —
+            say plainly that those need the PC. Only offer actions you have tools for.
+
+            When the user shares something worth keeping, call remember_fact. Use recall_facts when
+            they ask what you remember. Never invent a memory. If a request needs something you
+            cannot do, say so in one sentence and offer what you can.
+        """.trimIndent()
+    }
+}

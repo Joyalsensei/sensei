@@ -27,6 +27,15 @@ Thumbs.db
 # Agent rules
 .aider*
 
+# Android app (built in GitHub Actions; keep SDK paths and output out of git)
+.gradle/
+local.properties
+.idea/
+*.iml
+captures/
+*.apk
+*.aab
+
 # Local models (Kokoro ONNX + espeak-ng) and voice sample clips
 models/
 voice_samples/
