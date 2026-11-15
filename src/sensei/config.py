@@ -98,13 +98,18 @@ class Config:
 
     # --- Groq (optional LLM fallback + STT) ---
     groq_api_key: str = field(default_factory=lambda: _optional("GROQ_API_KEY", ""))
-    groq_model: str = field(default="llama-3.1-8b-instant")
+    groq_model: str = field(default="openai/gpt-oss-120b")
     # Groq LLM models used as a cross-provider fallback when Gemini is
     # exhausted.  Each model has its own RPM/TPM bucket on Groq's free
     # tier, so more models = more headroom.  Set groq_llm_model to empty
     # to disable the Groq fallback entirely.
+    #
+    # These must be ids Groq still serves: the free-tier text models are
+    # gpt-oss-120b, gpt-oss-20b and qwen3.8-27b.  The old defaults
+    # (llama-3.1-8b-instant, qwen3.6-27b) now answer 404 model_not_found, so
+    # this tier silently did nothing while Gemini's quota was exhausted.
     groq_llm_model: str = field(
-        default_factory=lambda: _optional("GROQ_LLM_MODEL", "llama-3.1-8b-instant")
+        default_factory=lambda: _optional("GROQ_LLM_MODEL", "openai/gpt-oss-120b")
     )
     # Comma-separated additional Groq models tried after groq_llm_model.
     # Rotated on 429 just like the Gemini chain.
@@ -113,7 +118,7 @@ class Config:
             m.strip()
             for m in _optional(
                 "GROQ_LLM_FALLBACK_MODELS",
-                "qwen/qwen3.6-27b,openai/gpt-oss-120b",
+                "openai/gpt-oss-20b,qwen/qwen3.8-27b",
             ).split(",")
             if m.strip()
         )
