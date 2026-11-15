@@ -36,7 +36,8 @@ class Info(private val context: Context) {
 
     suspend fun weather(place: String): String = withContext(Dispatchers.IO) {
         val where = place.trim()
-        val spot = if (where.isEmpty()) whereAmI() else geocode(where)
+        // The elvis has to cover both branches, or spot stays nullable.
+        val spot = (if (where.isEmpty()) whereAmI() else geocode(where))
             ?: return@withContext if (where.isEmpty()) {
                 "I couldn't work out where this phone is — name the city and I'll check."
             } else {
