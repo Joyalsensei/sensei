@@ -84,7 +84,9 @@ class MainActivity : AppCompatActivity() {
         wireButtons()
         rebuildBrain()
 
-        appendLine("SENSEI", "Ready. Tap Talk and speak, or type below.")
+        // The first line names the build: after an install it is the quickest
+        // way to tell a new APK from the one that was already there.
+        appendLine("SENSEI", "Ready (v${versionLabel()}). Tap Talk and speak, or type below.")
         setStatus("Ready")
         updateSyncButton()
         syncNow(force = true)
@@ -363,7 +365,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         AlertDialog.Builder(this)
-            .setTitle("AI keys")
+            .setTitle("AI keys · v${versionLabel()}")
             .setMessage(
                 "Groq is used first — free tier, about 1,000 requests a day per model " +
                     "and much faster replies. Gemini is the fallback for when Groq is " +
@@ -386,6 +388,12 @@ class MainActivity : AppCompatActivity() {
     private fun apiKey(): String = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
 
     private fun groqKey(): String = prefs.getString(KEY_GROQ_KEY, "").orEmpty().trim()
+
+    private fun versionLabel(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+    } catch (e: Exception) {
+        "?"
+    }
 
     private fun pcUrl(): String = prefs.getString(KEY_PC_URL, "").orEmpty().trim()
 
