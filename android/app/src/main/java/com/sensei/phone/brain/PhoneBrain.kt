@@ -19,7 +19,12 @@ class PhoneBrain(
 ) {
     private val history = mutableListOf<JSONObject>()
 
+    /** Tools used in the last turn, for the laptop's control room. */
+    var lastTurnTools: List<String> = emptyList()
+        private set
+
     suspend fun ask(userText: String): String {
+        lastTurnTools = emptyList()
         history += userMessage(userText)
         trimHistory()
 
@@ -41,6 +46,7 @@ class PhoneBrain(
                     ?: "I understood you but didn't get any words back. Ask me again?"
             }
 
+            lastTurnTools = lastTurnTools + calls.map { it.name }
             val responses = JSONArray()
             for (call in calls) {
                 val tool = registry.find(call.name, backend())

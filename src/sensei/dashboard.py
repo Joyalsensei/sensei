@@ -515,6 +515,46 @@ async def phone_tool(request: Request) -> dict[str, Any]:
     return {"ok": True, "tool": tool, "result": result}
 
 
+@app.post("/phone/turn")
+async def phone_turn(request: Request) -> dict[str, Any]:
+    """The phone reports a finished turn so the control room can show it.
+
+    Body: ``{"user": ..., "reply": ..., "ms": ..., "model": ...,"tools": [..],
+    "stages": {"llm": 900, ...}}``. The phone did the thinking and knows its own
+    latency, so this is a report, not a request — nothing runs on the laptop.
+    Best effort: a trace store that is off or broken must never fail a turn.
+    """
+    _require_phone(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    stages = body.get("stages")
+    if not isinstance(stages, dict):
+        stages = None
+    tools = body.get("tools")
+    if not isinstance(tools, list):
+        tools = []
+    try:
+        from sensei import traces
+
+        stored = await asyncio.to_thread(
+            traces.record_remote_turn,
+            str(body.get("user") or ""),
+            str(body.get("reply") or ""),
+            model=str(body.get("model") or ""),
+            latency_ms=int(body.get("ms") or 0),
+            tools=[str(t) for t in tools],
+            stages=stages,
+        )
+    except Exception:
+        logger.debug("Phone turn not stored", exc_info=True)
+        stored = False
+    return {"ok": True, "stored": stored}
+
+
 @app.post("/phone/sync")
 async def phone_sync(request: Request) -> dict[str, Any]:
     """Merge facts saved on the phone, then return the canonical list.

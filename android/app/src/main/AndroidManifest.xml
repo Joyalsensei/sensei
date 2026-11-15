@@ -6,6 +6,10 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Reminders are notifications; Android 13+ asks the user at runtime. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The documented permission for handing an alarm or timer to the clock
+         app. Without it the clock app is free to ignore the request, which
+         looks exactly like "she said setting it but nothing happened". -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <!-- Android 11+ package visibility: needed to find the speech recognizer,
          and to see the launcher apps so "open YouTube" can resolve a package. -->
@@ -16,6 +20,18 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- Only so she can honestly report whether a clock or calendar app
+             exists before promising to use it. -->
+        <intent>
+            <action android:name="android.intent.action.SET_ALARM" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SET_TIMER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.INSERT" />
+            <data android:mimeType="vnd.android.cursor.dir/event" />
         </intent>
     </queries>
 

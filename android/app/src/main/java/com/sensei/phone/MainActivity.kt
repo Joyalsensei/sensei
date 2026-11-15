@@ -33,6 +33,8 @@ import com.sensei.phone.voice.PhoneVoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Phase 2: one screen, one brain.
@@ -245,6 +247,7 @@ class MainActivity : AppCompatActivity() {
                 val reply = active.ask(text)
                 lastTurnMs = System.currentTimeMillis() - startedAt
                 appendLine("SENSEI", reply)
+                reportTurn(text, reply, lastTurnMs, active.lastTurnTools)
                 setStatus("Speaking…")
                 voice.speak(reply)
             } catch (e: Exception) {
@@ -256,6 +259,31 @@ class MainActivity : AppCompatActivity() {
                 // A turn may have saved a fact — ship it while the app is warm.
                 // Throttled, so this is at most one request a minute.
                 syncNow(force = false)
+            }
+        }
+    }
+
+    /**
+     * Report a finished turn to the laptop, so the control room shows what the
+     * phone is actually doing. Fire and forget: the HUD is optional, a spoken
+     * answer is not, so a sleeping laptop must never disturb a turn.
+     */
+    private fun reportTurn(user: String, reply: String, ms: Long, tools: List<String>) {
+        if (pcUrl().isEmpty() || pcToken().isEmpty()) return
+        lifecycleScope.launch {
+            try {
+                relay.report(
+                    JSONObject()
+                        .put("user", user)
+                        .put("reply", reply)
+                        .put("ms", ms)
+                        .put("tools", JSONArray(tools))
+                        // The phone does thinking and speaking in one stretch, so
+                        // the only honest stage boundary it can report is none.
+                        .put("stages", JSONObject().put("llm", ms)),
+                )
+            } catch (e: Exception) {
+                // Dashboard only; nothing to recover from.
             }
         }
     }

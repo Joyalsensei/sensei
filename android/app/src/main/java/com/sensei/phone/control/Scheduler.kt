@@ -37,8 +37,16 @@ class Scheduler(private val context: Context) {
             if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (!launch(intent)) return "There's no clock app here that takes alarms."
-        return "Alarm set for ${TimeWords.clockLabel(time.first, time.second)}${withLabel(label)}."
+        val label2 = TimeWords.clockLabel(time.first, time.second)
+        if (!launch(intent)) {
+            // Some clock apps only accept the request when they can show it.
+            // A prefilled clock the user taps is better than a silent nothing.
+            if (!launch(Intent(intent).putExtra(AlarmClock.EXTRA_SKIP_UI, false))) {
+                return "There's no clock app here that takes alarms."
+            }
+            return "I opened your clock with $label2 in it — tap save to keep it."
+        }
+        return "Alarm set for $label2${withLabel(label)}."
     }
 
     fun setTimer(durationText: String, label: String): String {
@@ -50,8 +58,14 @@ class Scheduler(private val context: Context) {
             if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (!launch(intent)) return "There's no clock app here that takes timers."
-        return "Timer running for ${TimeWords.humanDuration(seconds)}${withLabel(label)}."
+        val label2 = TimeWords.humanDuration(seconds)
+        if (!launch(intent)) {
+            if (!launch(Intent(intent).putExtra(AlarmClock.EXTRA_SKIP_UI, false))) {
+                return "There's no clock app here that takes timers."
+            }
+            return "I opened your clock with a $label2 timer ready — tap start."
+        }
+        return "Timer running for $label2${withLabel(label)}."
     }
 
     fun setReminder(whenText: String, text: String): String {
@@ -76,7 +90,9 @@ class Scheduler(private val context: Context) {
 
         return try {
             manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
-            "I'll remind you ${relativeLabel(triggerAt)}: $what."
+            val promise = "I'll remind you ${relativeLabel(triggerAt)}: $what."
+            if (notificationsOn()) promise else "$promise Notifications are off for me, so " +
+                "turn them on or it won't show up."
         } catch (e: SecurityException) {
             "Android blocked the reminder — check this app's notification permission."
         }
@@ -97,9 +113,28 @@ class Scheduler(private val context: Context) {
             .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, start + minutes * 60_000L)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-        if (!launch(intent)) return "There's no calendar app here to add that to."
         val label = SimpleDateFormat("EEE h:mm a", Locale.US).format(start)
+        if (launch(intent)) {
+            return "Opened your calendar with \"$name\" at $label — tap save to keep it."
+        }
+
+        // Older calendars only answer the pre-content-URI contract, so try it
+        // before telling the user there is no calendar at all.
+        val legacy = Intent(Intent.ACTION_INSERT_OR_EDIT)
+            .setType("vnd.android.cursor.dir/event")
+            .putExtra(CalendarContract.Events.TITLE, name)
+            .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start)
+            .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, start + minutes * 60_000L)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!launch(legacy)) return "There's no calendar app here to add that to."
         return "Opened your calendar with \"$name\" at $label — tap save to keep it."
+    }
+
+    /** Whether Android will let a reminder notification through at all. */
+    private fun notificationsOn(): Boolean {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+        return manager.areNotificationsEnabled()
     }
 
     /** "at 4" could be 4am or 4pm; only the user knows which. */

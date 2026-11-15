@@ -5,6 +5,7 @@ import android.content.Intent
 import com.sensei.phone.control.Info
 import com.sensei.phone.control.PhoneControls
 import com.sensei.phone.control.Scheduler
+import com.sensei.phone.control.SelfCheck
 import com.sensei.phone.memory.MemoryStore
 import com.sensei.phone.sync.RelayClient
 import com.sensei.phone.sync.RelayException
@@ -41,6 +42,7 @@ class ToolRegistry(
     private val controls: PhoneControls = PhoneControls(context),
     private val scheduler: Scheduler = Scheduler(context),
     private val info: Info = Info(context),
+    private val selfCheck: SelfCheck = SelfCheck(context),
 ) {
 
     private val tools = listOf(
@@ -90,6 +92,17 @@ class ToolRegistry(
             parameters = objectSchema("app" to "The app name as the user said it, e.g. YouTube."),
         ) { args ->
             openApp(args.optString("app"))
+        },
+        Tool(
+            name = "phone_check",
+            description = "Check whether this phone will actually let you do things — " +
+                "notifications, a clock app for alarms and timers, a calendar app, " +
+                "installed apps, exact alarms. Use when the user says something you did " +
+                "didn't happen, or asks what you're able to do.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(),
+        ) {
+            selfCheck.report()
         },
         Tool(
             name = "set_volume",
@@ -318,13 +331,26 @@ class ToolRegistry(
             ?: apps.firstOrNull { appKey(it.first).startsWith(wanted) }
             ?: apps.firstOrNull { appKey(it.first).contains(wanted) }
             ?: apps.firstOrNull { appKey(it.second.substringAfterLast('.')) == wanted }
+
+        // A launcher query can come back short (package visibility, work
+        // profiles), so a known package name is the second way in — otherwise a
+        // perfectly installed Spotify reads as "no such app".
+        val pkg = match?.second
+            ?: KNOWN_PACKAGES[appKey(raw)]?.takeIf { isInstalled(it) }
             ?: return@withContext "I couldn't find an app called '$raw' on this phone."
 
-        val intent = context.packageManager.getLaunchIntentForPackage(match.second)
-            ?: return@withContext "${match.first} can't be opened from here."
+        val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+            ?: return@withContext "${match?.first ?: raw} can't be opened from here."
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         withContext(Dispatchers.Main) { context.startActivity(intent) }
-        "Opened ${match.first}."
+        "Opened ${match?.first ?: raw}."
+    }
+
+    private fun isInstalled(pkg: String): Boolean = try {
+        context.packageManager.getPackageInfo(pkg, 0)
+        true
+    } catch (e: Exception) {
+        false
     }
 
     /** Everything the launcher would show; requires the launcher <queries> entry. */
@@ -343,6 +369,28 @@ class ToolRegistry(
     /** "You Tube" and "YouTube" are the same app. */
     private fun appKey(name: String): String =
         name.lowercase().filter { it.isLetterOrDigit() }
+
+    private companion object {
+        /** Apps people ask for by name whose package the launcher query may miss. */
+        val KNOWN_PACKAGES = mapOf(
+            "spotify" to "com.spotify.music",
+            "instagram" to "com.instagram.android",
+            "whatsapp" to "com.whatsapp",
+            "youtube" to "com.google.android.youtube",
+            "netflix" to "com.netflix.mediaclient",
+            "gmail" to "com.google.android.gm",
+            "maps" to "com.google.android.apps.maps",
+            "telegram" to "org.telegram.messenger",
+            "snapchat" to "com.snapchat.android",
+            "facebook" to "com.facebook.katana",
+            "chrome" to "com.android.chrome",
+            "paytm" to "net.one97.paytm",
+            "swiggy" to "in.swiggy.android",
+            "zomato" to "com.application.zomato",
+            "hotstar" to "in.startv.hotstar",
+            "primevideo" to "com.amazon.avod.thirdpartyclient",
+        )
+    }
 
     /**
      * A failed relay is reported as text, not thrown: the model can then tell

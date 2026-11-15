@@ -249,6 +249,69 @@ def end_turn(
         logger.debug("Could not close trace", exc_info=True)
 
 
+def record_remote_turn(
+    user_text: str,
+    assistant_text: str = "",
+    *,
+    model: str = "",
+    latency_ms: int = 0,
+    tools: list[str] | None = None,
+    stages: dict[str, Any] | None = None,
+) -> bool:
+    """Store a turn that happened on the phone.
+
+    The phone is the one thinking now, so the laptop cannot time it — the phone
+    reports its own latency and the tools it ran, and the row is written already
+    closed. Without this the control room only ever shows PC activity, which is
+    a dashboard for a system that mostly isn't the one running.
+    """
+    if not _enabled():
+        return False
+    text = (user_text or "").strip()
+    if not text:
+        return False
+
+    trace_id = uuid.uuid4().hex[:12]
+    elapsed = max(int(latency_ms or 0), 0)
+    finished = datetime.now()
+    started = finished - timedelta(milliseconds=elapsed)
+    try:
+        with _lock:
+            conn = _connect()
+            try:
+                conn.execute(
+                    "INSERT INTO traces (id, started_at, finished_at, latency_ms, "
+                    "model, user_text, assistant_text, status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'ok')",
+                    (
+                        trace_id,
+                        started.isoformat(timespec="seconds"),
+                        finished.isoformat(timespec="seconds"),
+                        elapsed,
+                        (model or "")[:80],
+                        text[:2000],
+                        (assistant_text or "")[:2000],
+                    ),
+                )
+                for tool in (tools or [])[:20]:
+                    conn.execute(
+                        "INSERT INTO steps (trace_id, kind, name, status, "
+                        "duration_ms, detail, created_at) "
+                        "VALUES (?, 'tool', ?, 'ok', 0, '', ?)",
+                        (trace_id, str(tool)[:120], finished.isoformat(timespec="seconds")),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+    except Exception:
+        logger.debug("Could not record phone turn", exc_info=True)
+        return False
+
+    if stages:
+        record_pipeline(stages)
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Reading
 # ---------------------------------------------------------------------------

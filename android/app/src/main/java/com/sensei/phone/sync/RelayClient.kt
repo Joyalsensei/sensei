@@ -85,6 +85,26 @@ class RelayClient(
         }
     }
 
+    /**
+     * Tell the laptop a turn happened, so the control room shows phone work.
+     *
+     * Best effort by design: the dashboard is a nicety, the spoken turn is not,
+     * so this returns false instead of throwing when the laptop is asleep.
+     */
+    suspend fun report(turn: JSONObject): Boolean = withContext(Dispatchers.IO) {
+        if (baseUrl.isEmpty() || token.isEmpty()) return@withContext false
+        try {
+            val request = Request.Builder()
+                .url(endpoint("/phone/turn"))
+                .header(TOKEN_HEADER, token)
+                .post(turn.toString().toRequestBody(JSON))
+                .build()
+            http.newCall(request).execute().use { response -> response.isSuccessful }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     /** "100.x.y.z", "100.x.y.z:8090" and full URLs all work. */
     private fun endpoint(path: String): String {
         var base = baseUrl.trim().trimEnd('/')

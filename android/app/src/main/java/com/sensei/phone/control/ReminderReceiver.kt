@@ -1,6 +1,7 @@
 package com.sensei.phone.control
 
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -18,6 +19,14 @@ class ReminderReceiver : BroadcastReceiver() {
         val text = intent.getStringExtra(EXTRA_TEXT)?.trim().orEmpty().ifEmpty { "Reminder" }
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
+
+        // Android silently drops a notification whose channel doesn't exist,
+        // and the channel can be gone (deleted by the user, cleared data) even
+        // though the alarm we scheduled survived. Creating it here is cheap and
+        // is the difference between ringing and vanishing.
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Reminders", NotificationManager.IMPORTANCE_HIGH),
+        )
 
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
