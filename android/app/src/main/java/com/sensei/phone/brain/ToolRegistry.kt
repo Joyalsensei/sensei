@@ -3,6 +3,7 @@ package com.sensei.phone.brain
 import android.content.Context
 import android.content.Intent
 import com.sensei.phone.control.PhoneControls
+import com.sensei.phone.control.Scheduler
 import com.sensei.phone.memory.MemoryStore
 import com.sensei.phone.sync.RelayClient
 import com.sensei.phone.sync.RelayException
@@ -37,6 +38,7 @@ class ToolRegistry(
      *  the PC can do and its tools simply don't exist. */
     private val relay: RelayClient? = null,
     private val controls: PhoneControls = PhoneControls(context),
+    private val scheduler: Scheduler = Scheduler(context),
 ) {
 
     private val tools = listOf(
@@ -125,6 +127,50 @@ class ToolRegistry(
             parameters = objectSchema("page" to "The settings page name, e.g. wifi or bluetooth."),
         ) { args ->
             withContext(Dispatchers.Main) { controls.openSettings(args.optString("page")) }
+        },
+        Tool(
+            name = "set_alarm",
+            description = "Set an alarm in the phone's clock app. Use for \"wake me at 7\", " +
+                "\"alarm for 6:30 am\". Time is the clock time the user said.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "time" to "Clock time, e.g. 7:30 am, 6pm, 19:45.",
+                "label" to "Optional short note, e.g. gym.",
+                optional = setOf("label"),
+            ),
+        ) { args ->
+            withContext(Dispatchers.Main) {
+                scheduler.setAlarm(args.optString("time"), args.optString("label"))
+            }
+        },
+        Tool(
+            name = "set_timer",
+            description = "Start a countdown timer in the phone's clock app. Use for \"timer for " +
+                "10 minutes\", \"set a timer for 1 hour 30\".",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "duration" to "How long, e.g. 10 minutes, 90 seconds, 1 hour 30 minutes.",
+                "label" to "Optional short note, e.g. pasta.",
+                optional = setOf("label"),
+            ),
+        ) { args ->
+            withContext(Dispatchers.Main) {
+                scheduler.setTimer(args.optString("duration"), args.optString("label"))
+            }
+        },
+        Tool(
+            name = "set_reminder",
+            description = "Remind the user about something at a time, as a notification. Use for " +
+                "\"remind me to call mum in 20 minutes\" or \"remind me at 5pm to leave\".",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "when" to "When: \"in 20 minutes\", \"in 2 hours\" or a clock time like 5pm.",
+                "text" to "What to remind them about, in their words.",
+            ),
+        ) { args ->
+            withContext(Dispatchers.Main) {
+                scheduler.setReminder(args.optString("when"), args.optString("text"))
+            }
         },
     ) + laptopTools()
 
@@ -254,7 +300,11 @@ class ToolRegistry(
             "The laptop isn't reachable right now."
         }
 
-    private fun objectSchema(vararg properties: Pair<String, String>): JSONObject {
+    private fun objectSchema(
+        vararg properties: Pair<String, String>,
+        /** Names that may be omitted; every other declared property is required. */
+        optional: Set<String> = emptySet(),
+    ): JSONObject {
         val props = JSONObject()
         val required = JSONArray()
         for ((name, description) in properties) {
@@ -264,7 +314,7 @@ class ToolRegistry(
                     .put("type", "STRING")
                     .put("description", description),
             )
-            required.put(name)
+            if (name !in optional) required.put(name)
         }
         return JSONObject()
             .put("type", "OBJECT")

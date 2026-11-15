@@ -3,6 +3,7 @@ package com.sensei.phone
 import android.Manifest
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.text.method.ScrollingMovementMethod
@@ -36,8 +37,9 @@ import kotlinx.coroutines.withContext
 /**
  * Phase 2: one screen, one brain.
  *
- * The phone does STT and TTS, sends only text to Gemini, and runs tools
- * locally. The mode chip is always PHONE — the PC relay is a later phase.
+ * The phone does STT and TTS, sends only text to the model, and runs tools
+ * locally. The mode chip follows reachability: PC when the laptop answered a
+ * sync, PHONE when it didn't, which is also what gates the laptop-only tools.
  *
  * Memory, though, is already shared: when the laptop is reachable (it gets a
  * tailnet address, so this works on mobile data too) the phone pushes what it
@@ -89,6 +91,7 @@ class MainActivity : AppCompatActivity() {
         wireVoice()
         wireButtons()
         rebuildBrain()
+        askForNotificationPermission()
 
         // The first line names the build: after an install it is the quickest
         // way to tell a new APK from the one that was already there.
@@ -96,6 +99,18 @@ class MainActivity : AppCompatActivity() {
         showReady()
         updateSyncButton()
         syncNow(force = true)
+    }
+
+    /**
+     * Reminders are notifications, and Android 13+ won't post one until the user
+     * allows it. Asked once at start rather than at reminder time, when the
+     * answer would arrive too late to be useful.
+     */
+    private fun askForNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return
+        requestPermissions(arrayOf(permission), NOTIFICATION_REQUEST)
     }
 
     override fun onResume() {
@@ -453,6 +468,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
+        const val NOTIFICATION_REQUEST = 7
         const val PREFS = "sensei"
         const val KEY_API_KEY = "gemini_api_key"
         const val KEY_GROQ_KEY = "groq_api_key"
