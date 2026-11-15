@@ -1,11 +1,13 @@
 package com.sensei.phone.control
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.view.KeyEvent
 
@@ -138,6 +140,81 @@ class PhoneControls(private val context: Context) {
             return "There's no settings app that opens $label."
         }
         return "Opened $label settings."
+    }
+
+    /**
+     * Place a call, or get as close as the permissions allow.
+     *
+     * Three tiers, and she says which one she used: a plain number dials
+     * straight away; a name needs READ_CONTACTS to become a number; and
+     * CALL_PHONE is what turns "open the dialer with the number" into an actual
+     * call. Denied permissions degrade to the next tier down instead of failing,
+     * so "call Jo" still ends with Jo's number on screen.
+     */
+    fun call(who: String): String {
+        val wanted = who.trim()
+        if (wanted.isEmpty()) return "Who should I call?"
+
+        val looksLikeNumber = wanted.count { it.isLetter() } == 0 && wanted.count { it.isDigit() } >= 3
+        val number = if (looksLikeNumber) {
+            wanted.filter { it == '+' || it.isDigit() }
+        } else {
+            if (!hasPermission(Manifest.permission.READ_CONTACTS)) {
+                return "I can't see your contacts — allow Contacts for SENSEI, " +
+                    "or tell me the number and I'll dial it."
+            }
+            findNumber(wanted)
+                ?: return "I couldn't find $wanted in your contacts. Tell me the number if " +
+                    "I should dial it."
+        }
+
+        val uri = Uri.parse("tel:" + Uri.encode(number))
+        if (hasPermission(Manifest.permission.CALL_PHONE)) {
+            if (launch(Intent(Intent.ACTION_CALL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
+                return "Calling $who."
+            }
+        }
+        if (launch(Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
+            return "$number is on screen — tap the green button to call $who."
+        }
+        return "There's no phone app here to call with."
+    }
+
+    /** First contact whose display name matches, preferring a prefix match. */
+    private fun findNumber(name: String): String? {
+        val columns = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+        )
+        val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+        return try {
+            val rows = mutableListOf<Pair<String, String>>()
+            context.contentResolver.query(
+                uri,
+                columns,
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$name%"),
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val label = cursor.getString(0) ?: continue
+                    val number = cursor.getString(1) ?: continue
+                    rows += label to number
+                }
+            }
+            val wanted = name.lowercase()
+            rows.firstOrNull { it.first.lowercase() == wanted }?.second
+                ?: rows.firstOrNull { it.first.lowercase().startsWith(wanted) }?.second
+                ?: rows.firstOrNull()?.second
+        } catch (e: SecurityException) {
+            null
+        }
+    }
+
+    private fun hasPermission(permission: String): Boolean = try {
+        context.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    } catch (e: Exception) {
+        false
     }
 
     /**

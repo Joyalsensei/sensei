@@ -10,6 +10,11 @@
          app. Without it the clock app is free to ignore the request, which
          looks exactly like "she said setting it but nothing happened". -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- "Call Jo" needs these two only when the user actually asks for a call:
+         contacts to turn a name into a number, CALL_PHONE to dial it without a
+         second tap. Denied, she still hands the dialer the number. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
 
     <!-- Android 11+ package visibility: needed to find the speech recognizer,
          and to see the launcher apps so "open YouTube" can resolve a package. -->

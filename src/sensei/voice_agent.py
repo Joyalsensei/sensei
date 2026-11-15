@@ -976,6 +976,23 @@ async def entrypoint(ctx: JobContext) -> None:
                             "message": "Goodnight, boss - going quiet.",
                         }
                     return {"ok": False, "error": f"unknown scene: {name or '?'}"}
+                if action == "text":
+                    # Typed from the control room. Handed to the session as user
+                    # input, so it is the same turn speech would produce: same
+                    # prompt, same tools, same spoken reply.
+                    text = str((payload or {}).get("text", "") or "").strip()
+                    if not text:
+                        return {"ok": False, "error": "Nothing typed."}
+
+                    def _submit() -> None:
+                        # generate_reply is a plain function that schedules the
+                        # speech itself (it hands back a SpeechHandle), so this
+                        # must not be wrapped in create_task.
+                        session.generate_reply(user_input=text, input_modality="text")
+
+                    # This runs on the dashboard's thread, not the agent loop.
+                    agent_loop.call_soon_threadsafe(_submit)
+                    return {"ok": True, "queued": True}
                 if action == "mic":
                     enabled = bool(payload.get("enabled", not session.input.audio_enabled))
                     session.input.set_audio_enabled(enabled)

@@ -13,7 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
@@ -71,6 +73,43 @@ class ToolRegistry(
         ) { args ->
             val facts = withContext(Dispatchers.IO) { memory.recall(args.optString("query"), 8) }
             if (facts.isEmpty()) "No matching memories." else facts.joinToString("\n") { "- $it" }
+        },
+        Tool(
+            name = "save_note",
+            description = "Write down something the user wants kept: a shopping list, a plate " +
+                "number, what someone told them, a thing to do later. For content they " +
+                "dictate — a fact about them goes to remember_fact instead.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema("text" to "The note, in the user's words."),
+        ) { args ->
+            val text = args.optString("text").trim()
+            if (text.isEmpty()) {
+                "There was nothing to write down."
+            } else {
+                withContext(Dispatchers.IO) { memory.saveNote(text) }
+                "Noted, boss."
+            }
+        },
+        Tool(
+            name = "search_notes",
+            description = "Read back notes the user dictated. Pass a keyword to find one, " +
+                "or an empty string for the newest notes. Use for \"what was on my list\", " +
+                "\"read me my notes\".",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "query" to "Keyword to look for; empty for the most recent notes.",
+                optional = setOf("query"),
+            ),
+        ) { args ->
+            val notes = withContext(Dispatchers.IO) {
+                memory.searchNotes(args.optString("query"), 10)
+            }
+            when {
+                notes.isEmpty() -> "No notes yet, boss."
+                else -> notes.joinToString("\n") { note ->
+                    "- ${note.text} (${noteWhen(note.createdAt)})"
+                }
+            }
         },
         Tool(
             name = "get_current_time",
@@ -133,6 +172,16 @@ class ToolRegistry(
             parameters = objectSchema("state" to "One of: on, off, toggle."),
         ) { args ->
             withContext(Dispatchers.Main) { controls.setTorch(args.optString("state")) }
+        },
+        Tool(
+            name = "call_contact",
+            description = "Phone someone: \"call Jo\", \"call mum\", \"dial the shop\". Takes a " +
+                "contact name or a number. Say plainly if a permission is missing rather " +
+                "than claiming the call happened.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema("who" to "A contact name, or a phone number."),
+        ) { args ->
+            withContext(Dispatchers.Main) { controls.call(args.optString("who")) }
         },
         Tool(
             name = "open_settings",
@@ -344,6 +393,15 @@ class ToolRegistry(
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         withContext(Dispatchers.Main) { context.startActivity(intent) }
         "Opened ${match?.first ?: raw}."
+    }
+
+    /** "today at 8:12 pm" — a note without a when is nearly useless. */
+    private fun noteWhen(millis: Long): String = try {
+        Instant.ofEpochMilli(millis)
+            .atZone(ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofPattern("d MMM, h:mm a"))
+    } catch (e: Exception) {
+        "undated"
     }
 
     private fun isInstalled(pkg: String): Boolean = try {

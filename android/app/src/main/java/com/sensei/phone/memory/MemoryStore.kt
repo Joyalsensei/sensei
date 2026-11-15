@@ -9,6 +9,9 @@ import org.json.JSONObject
 /** One fact waiting to be pushed to the PC, with the outbox row that carries it. */
 data class PendingPush(val outboxId: Long, val text: String, val createdAt: Long)
 
+/** A note the user dictated, with when it was said. */
+data class Note(val text: String, val createdAt: Long)
+
 /**
  * Phone-side memory.
  *
@@ -44,11 +47,66 @@ class MemoryStore(context: Context) :
                 "payload TEXT NOT NULL, " +
                 "created_at INTEGER NOT NULL)"
         )
+        createNotes(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Version 1 is the first release; add migrations here when the schema changes.
+        // Notes arrived after the first release, so a store created by it has to
+        // be given the table rather than recreated.
+        if (oldVersion < 2) createNotes(db)
     }
+
+    private fun createNotes(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS notes (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "text TEXT NOT NULL, " +
+                "created_at INTEGER NOT NULL)"
+        )
+    }
+
+    /**
+     * Save a note and return it with the timestamp it got.
+     *
+     * Deliberately separate from [remember]: a fact is something about the user
+     * that shapes future answers, a note is content they asked to keep (a
+     * shopping list, a plate number, what they were told on a call). Mixing
+     * them would feed every note into the prompt as if it were a preference.
+     */
+    fun saveNote(text: String): Note {
+        val now = System.currentTimeMillis()
+        writableDatabase.insert(
+            "notes",
+            null,
+            ContentValues().apply {
+                put("text", text)
+                put("created_at", now)
+            },
+        )
+        return Note(text, now)
+    }
+
+    /** Newest-first notes containing [query]; a blank query means "all of them". */
+    fun searchNotes(query: String, limit: Int = 10): List<Note> {
+        val trimmed = query.trim()
+        val out = mutableListOf<Note>()
+        readableDatabase.query(
+            "notes",
+            arrayOf("text", "created_at"),
+            if (trimmed.isEmpty()) null else "text LIKE ?",
+            if (trimmed.isEmpty()) null else arrayOf("%$trimmed%"),
+            null,
+            null,
+            "created_at DESC",
+            limit.toString(),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                out += Note(cursor.getString(0), cursor.getLong(1))
+            }
+        }
+        return out
+    }
+
 
     /** Save a fact and journal it for the next PC sync. */
     fun remember(text: String): Long {
@@ -216,6 +274,6 @@ class MemoryStore(context: Context) :
 
     private companion object {
         const val DB_NAME = "sensei_phone.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
     }
 }

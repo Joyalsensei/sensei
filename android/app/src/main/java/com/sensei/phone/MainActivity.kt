@@ -94,7 +94,7 @@ class MainActivity : AppCompatActivity() {
         wireVoice()
         wireButtons()
         rebuildBrain()
-        askForNotificationPermission()
+        askForPermissions()
 
         // The first line names the build: after an install it is the quickest
         // way to tell a new APK from the one that was already there.
@@ -105,15 +105,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Reminders are notifications, and Android 13+ won't post one until the user
-     * allows it. Asked once at start rather than at reminder time, when the
-     * answer would arrive too late to be useful.
+     * The permissions a spoken request would arrive too late for.
+     *
+     * Reminders are notifications (Android 13+ won't post one without the
+     * grant), and "call Jo" needs contacts to turn a name into a number and
+     * CALL_PHONE to dial it — a prompt shown at call time would come after the
+     * answer she has already given. Denied, everything still works the honest
+     * way: no notification is ever promised, and the dialer opens dialled
+     * instead of calling.
      */
-    private fun askForNotificationPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val permission = Manifest.permission.POST_NOTIFICATIONS
-        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return
-        requestPermissions(arrayOf(permission), NOTIFICATION_REQUEST)
+    private fun askForPermissions() {
+        val wanted = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            wanted += Manifest.permission.POST_NOTIFICATIONS
+        }
+        for (permission in listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)) {
+            if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) wanted += permission
+        }
+        if (wanted.isEmpty()) return
+        requestPermissions(wanted.toTypedArray(), PERMISSION_REQUEST)
     }
 
     override fun onResume() {
@@ -530,7 +542,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
-        const val NOTIFICATION_REQUEST = 7
+        const val PERMISSION_REQUEST = 7
         const val PREFS = "sensei"
         const val KEY_API_KEY = "gemini_api_key"
         const val KEY_GROQ_KEY = "groq_api_key"
