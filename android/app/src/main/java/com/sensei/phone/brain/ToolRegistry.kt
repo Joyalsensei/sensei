@@ -33,10 +33,10 @@ class Tool(
 class ToolRegistry(
     private val context: Context,
     private val memory: MemoryStore,
-    private val controls: PhoneControls = PhoneControls(context),
     /** Null when the user hasn't set up a laptop yet — then there is nothing
      *  the PC can do and its tools simply don't exist. */
     private val relay: RelayClient? = null,
+    private val controls: PhoneControls = PhoneControls(context),
 ) {
 
     private val tools = listOf(
