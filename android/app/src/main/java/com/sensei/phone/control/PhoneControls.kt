@@ -5,6 +5,7 @@ import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.Uri
 import android.provider.Settings
 import android.view.KeyEvent
 
@@ -133,7 +134,36 @@ class PhoneControls(private val context: Context) {
                 "sound, battery, apps, location, data or storage."
         }
         // startActivity from a non-Activity context needs the task flag.
-        context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        if (!launch(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) {
+            return "There's no settings app that opens $label."
+        }
         return "Opened $label settings."
+    }
+
+    /**
+     * Turn-by-turn when a maps app is installed, otherwise a map view of the
+     * place. Two intents rather than one because `google.navigation:` is the
+     * only way to start actual navigation, and it only exists on Google Maps.
+     */
+    fun directions(destination: String): String {
+        val place = destination.trim().ifBlank { return "Where do you want to go?" }
+        val encoded = Uri.encode(place)
+
+        val navigate = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$encoded"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (launch(navigate)) return "Starting directions to $place."
+
+        val map = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (launch(map)) return "Opened $place on the map."
+
+        return "There's no maps app here to navigate with."
+    }
+
+    private fun launch(intent: Intent): Boolean = try {
+        context.startActivity(intent)
+        true
+    } catch (e: Exception) {
+        false
     }
 }

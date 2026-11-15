@@ -2,6 +2,7 @@ package com.sensei.phone.brain
 
 import android.content.Context
 import android.content.Intent
+import com.sensei.phone.control.Info
 import com.sensei.phone.control.PhoneControls
 import com.sensei.phone.control.Scheduler
 import com.sensei.phone.memory.MemoryStore
@@ -39,6 +40,7 @@ class ToolRegistry(
     private val relay: RelayClient? = null,
     private val controls: PhoneControls = PhoneControls(context),
     private val scheduler: Scheduler = Scheduler(context),
+    private val info: Info = Info(context),
 ) {
 
     private val tools = listOf(
@@ -171,6 +173,61 @@ class ToolRegistry(
             withContext(Dispatchers.Main) {
                 scheduler.setReminder(args.optString("when"), args.optString("text"))
             }
+        },
+        Tool(
+            name = "add_calendar_event",
+            description = "Put an event in the phone's calendar. Use for \"add lunch with Ali on " +
+                "Friday at 1pm\" or \"put a dentist appointment tomorrow at 4pm\". Times need " +
+                "am or pm.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "title" to "What the event is, in their words.",
+                "when" to "When it starts, with am or pm: \"friday at 1pm\", \"tomorrow at 4pm\".",
+                "duration" to "Optional length, e.g. 30 minutes. Defaults to an hour.",
+                optional = setOf("duration"),
+            ),
+        ) { args ->
+            withContext(Dispatchers.Main) {
+                scheduler.addEvent(
+                    args.optString("title"),
+                    args.optString("when"),
+                    args.optString("duration"),
+                )
+            }
+        },
+        Tool(
+            name = "weather",
+            description = "Current weather and today's forecast. Leave place empty to use where " +
+                "the phone is; give a city for anywhere else.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "place" to "City name, or empty for here.",
+                optional = setOf("place"),
+            ),
+        ) { args ->
+            info.weather(args.optString("place"))
+        },
+        Tool(
+            name = "get_directions",
+            description = "Start navigation on the phone to a place. Use for \"take me home\", " +
+                "\"directions to the airport\".",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "destination" to "Where to go: an address, a place name, or home/work.",
+            ),
+        ) { args ->
+            withContext(Dispatchers.Main) { controls.directions(args.optString("destination")) }
+        },
+        Tool(
+            name = "device_status",
+            description = "Check the phone's battery, free storage or network connection.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "topic" to "battery, storage, network, or empty for all three.",
+                optional = setOf("topic"),
+            ),
+        ) { args ->
+            info.deviceStatus(args.optString("topic"))
         },
     ) + laptopTools()
 
