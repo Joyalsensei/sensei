@@ -1,0 +1,69 @@
+package com.sensei.phone.brain
+
+import org.json.JSONArray
+
+/**
+ * One provider that can play a turn of the agent loop.
+ *
+ * The brain keeps its conversation in Gemini's shape (`parts` of `text`,
+ * `functionCall`, `functionResponse`), so every provider is adapted to that
+ * shape rather than the brain being rewritten per vendor.
+ */
+interface LlmClient {
+    /** Provider name for messages, e.g. "Groq". */
+    val name: String
+
+    suspend fun generate(
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
+    ): ModelReply
+}
+
+/**
+ * Try providers in order, starting with whichever answered last time.
+ *
+ * A provider that throws [BrainException] has already exhausted its own model
+ * chain, so the next provider's free quota is the right next step rather than
+ * failing a turn the user has to retype.
+ */
+class LlmChain(providers: List<LlmClient>) : LlmClient {
+
+    private val clients: List<LlmClient> = providers.toList()
+
+    /** Index of the provider that answered last — tried first next turn. */
+    private var preferred = 0
+
+    override val name: String
+        get() = clients.getOrNull(preferred)?.name ?: "no provider"
+
+    override suspend fun generate(
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
+    ): ModelReply {
+        if (clients.isEmpty()) {
+            throw BrainException("No AI provider is set up — tap Key and add one.")
+        }
+
+        // Preferred first, then the rest in their configured order.
+        val order = buildList {
+            if (preferred in clients.indices) add(preferred)
+            for (index in clients.indices) if (index != preferred) add(index)
+        }
+
+        var lastProblem: BrainException? = null
+        for (index in order) {
+            val client = clients[index]
+            try {
+                val reply = client.generate(system, contents, declarations)
+                preferred = index
+                return reply
+            } catch (e: BrainException) {
+                lastProblem = e
+            }
+        }
+
+        throw lastProblem ?: BrainException("No AI provider answered.")
+    }
+}

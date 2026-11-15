@@ -11,7 +11,7 @@ import org.json.JSONObject
  * [MAX_ROUNDS]).
  */
 class PhoneBrain(
-    private val client: GeminiClient,
+    private val client: LlmClient,
     private val registry: ToolRegistry,
     private val backend: Backend = Backend.PHONE,
 ) {

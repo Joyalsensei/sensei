@@ -1,0 +1,393 @@
+package com.sensei.phone.brain
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/**
+ * Groq's OpenAI-compatible chat-completions API, with function calling.
+ *
+ * Groq's free plan gives roughly 1,000 requests and 200k tokens per day *per
+ * model*, and its models answer in about a second — measured against this
+ * project's key: `openai/gpt-oss-120b` 1.1s, `openai/gpt-oss-20b` 0.9s,
+ * `qwen/qwen3.8-27b` 0.8s, all three returning a real tool call. That is why
+ * this is the phone's first choice and Gemini is the fallback: Gemini's free
+ * per-model budget runs out within a few turns, which is exactly what used to
+ * strand the second message of a conversation.
+ *
+ * Gemini model ids like `gemini-3.5-flash` 404 here and vice versa, so the two
+ * chains are kept in their own classes and only the *provider* rotation is
+ * shared (see [LlmChain]).
+ */
+class GroqClient(private val apiKey: String) : LlmClient {
+
+    override val name: String = "Groq"
+
+    /** The model that most recently answered — tried first next turn. */
+    private var preferred: String? = null
+
+    /** Models that answered 404 for this key: gone for the rest of the session. */
+    private val dead = mutableSetOf<String>()
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(READ_TIMEOUT_S, TimeUnit.SECONDS)
+        .callTimeout(CALL_TIMEOUT_S, TimeUnit.SECONDS)
+        .build()
+
+    override suspend fun generate(
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
+    ): ModelReply = withContext(Dispatchers.IO) {
+        val startedAt = System.nanoTime()
+        val order = (listOfNotNull(preferred) + MODELS).distinct().filterNot { it in dead }
+        var lastProblem = ""
+
+        for (model in order) {
+            if (elapsedMs(startedAt) > TURN_BUDGET_MS) break
+            when (val attempt = callModel(model, system, contents, declarations)) {
+                is Attempt.Ok -> {
+                    preferred = model
+                    return@withContext attempt.reply
+                }
+                is Attempt.Gone -> {
+                    // Removed or renamed upstream: retrying it every turn just
+                    // burns a round trip.
+                    dead += model
+                    lastProblem = attempt.message
+                }
+                is Attempt.Busy -> {
+                    // Each Groq model has its own rate-limit bucket, so the
+                    // right move is the next model, not sleeping mid-turn.
+                    lastProblem = attempt.message
+                }
+                is Attempt.Fatal -> throw BrainException(attempt.message)
+            }
+        }
+
+        throw BrainException(
+            lastProblem.takeIf { it.isNotBlank() }
+                ?: "Groq isn't answering right now — try me again in a moment.",
+        )
+    }
+
+    private fun callModel(
+        model: String,
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
+    ): Attempt {
+        // Only the fields verified against the live API are sent: extra ones
+        // (temperature, reasoning effort) are per-model on Groq and a rejection
+        // here reads to the user as "SENSEI is broken".
+        val body = JSONObject()
+            .put("model", model)
+            .put("messages", messages(system, contents))
+            .put("max_tokens", 1024)
+
+        val tools = tools(declarations)
+        if (tools.length() > 0) {
+            body.put("tools", tools)
+            body.put("tool_choice", "auto")
+        }
+
+        val request = Request.Builder()
+            .url("https://api.groq.com/openai/v1/chat/completions")
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+
+        return try {
+            http.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                when {
+                    response.isSuccessful -> Attempt.Ok(parse(raw))
+                    response.code == 404 -> Attempt.Gone(errorText(raw))
+                    response.code == 429 || response.code in SERVER_BUSY ->
+                        Attempt.Busy(errorText(raw))
+                    else -> Attempt.Fatal(fatalText(response.code, errorText(raw)))
+                }
+            }
+        } catch (e: IOException) {
+            // Timeout or no network: this model isn't answering. Move on.
+            Attempt.Busy("network: ${e.message}")
+        }
+    }
+
+    // ── Gemini shape → OpenAI shape ─────────────────────────────────────────
+
+    /**
+     * Convert the brain's Gemini-shaped turns into OpenAI `messages`.
+     *
+     * Gemini links a `functionCall` to its `functionResponse` by name and
+     * order; OpenAI links them by `tool_call_id`. The ids are therefore
+     * synthesised deterministically here (`call_<turn>_<part>`), which keeps the
+     * assistant message and its results consistent inside every request without
+     * the brain having to carry ids it has no use for.
+     */
+    private fun messages(system: String, contents: JSONArray): JSONArray {
+        val out = JSONArray()
+        out.put(JSONObject().put("role", "system").put("content", system))
+
+        var pendingIds = mutableListOf<String>()
+
+        for (turnIndex in 0 until contents.length()) {
+            val turn = contents.optJSONObject(turnIndex) ?: continue
+            val parts = turn.optJSONArray("parts") ?: continue
+            val isModelTurn = turn.optString("role") == "model"
+
+            val text = StringBuilder()
+            val calls = mutableListOf<JSONObject>()
+            val results = mutableListOf<JSONObject>()
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.optBoolean("thought")) continue
+                part.optString("text").takeIf { it.isNotBlank() }?.let {
+                    if (text.isNotEmpty()) text.append('\n')
+                    text.append(it)
+                }
+                part.optJSONObject("functionCall")?.let { calls += it }
+                part.optJSONObject("functionResponse")?.let { results += it }
+            }
+
+            if (isModelTurn) {
+                if (calls.isEmpty()) {
+                    // A model turn with no words and no calls would be an empty
+                    // assistant message, which the API rejects.
+                    if (text.isBlank()) continue
+                    out.put(
+                        JSONObject()
+                            .put("role", "assistant")
+                            .put("content", text.toString()),
+                    )
+                    pendingIds = mutableListOf()
+                    continue
+                }
+
+                val toolCalls = JSONArray()
+                val ids = mutableListOf<String>()
+                for ((partIndex, call) in calls.withIndex()) {
+                    val id = "call_${turnIndex}_$partIndex"
+                    ids += id
+                    toolCalls.put(
+                        JSONObject()
+                            .put("id", id)
+                            .put("type", "function")
+                            .put(
+                                "function",
+                                JSONObject()
+                                    .put("name", call.optString("name"))
+                                    .put(
+                                        "arguments",
+                                        (call.optJSONObject("args") ?: JSONObject()).toString(),
+                                    ),
+                            ),
+                    )
+                }
+                out.put(
+                    JSONObject()
+                        .put("role", "assistant")
+                        .put("content", text.toString())
+                        .put("tool_calls", toolCalls),
+                )
+                pendingIds = ids
+                continue
+            }
+
+            if (text.isNotBlank()) {
+                out.put(JSONObject().put("role", "user").put("content", text.toString()))
+            }
+            for (result in results) {
+                val payload = result.optJSONObject("response")?.let { response ->
+                    response.optString("result").takeIf { it.isNotEmpty() } ?: response.toString()
+                } ?: ""
+                val id = if (pendingIds.isEmpty()) null else pendingIds.removeAt(0)
+                if (id == null) {
+                    // A result whose call was trimmed out of the history: as a
+                    // plain user turn it still reads correctly, while a `tool`
+                    // message with no matching call is rejected outright.
+                    out.put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("content", "${result.optString("name")} returned: $payload"),
+                    )
+                } else {
+                    out.put(
+                        JSONObject()
+                            .put("role", "tool")
+                            .put("tool_call_id", id)
+                            .put("content", payload),
+                    )
+                }
+            }
+        }
+
+        return out
+    }
+
+    /** The registry's Gemini declarations as OpenAI `tools`. */
+    private fun tools(declarations: JSONArray): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until declarations.length()) {
+            val declaration = declarations.optJSONObject(i) ?: continue
+            val name = declaration.optString("name").takeIf { it.isNotBlank() } ?: continue
+            out.put(
+                JSONObject()
+                    .put("type", "function")
+                    .put(
+                        "function",
+                        JSONObject()
+                            .put("name", name)
+                            .put("description", declaration.optString("description"))
+                            .put(
+                                "parameters",
+                                schema(declaration.optJSONObject("parameters") ?: JSONObject()),
+                            ),
+                    ),
+            )
+        }
+        return out
+    }
+
+    /**
+     * Gemini spells JSON-schema types in caps ("STRING", "OBJECT"); OpenAI —
+     * and therefore Groq — needs lowercase. Anything else is copied as-is so a
+     * future schema keyword isn't silently dropped.
+     */
+    private fun schema(node: JSONObject): JSONObject {
+        val out = JSONObject()
+        for (key in node.keys()) {
+            when (key) {
+                "type" -> out.put("type", node.optString("type").lowercase())
+                "properties" -> {
+                    val props = JSONObject()
+                    val inner = node.optJSONObject("properties") ?: JSONObject()
+                    for (name in inner.keys()) {
+                        inner.optJSONObject(name)?.let { props.put(name, schema(it)) }
+                    }
+                    out.put("properties", props)
+                }
+                "items" -> out.put(
+                    "items",
+                    node.optJSONObject("items")?.let { schema(it) }
+                        ?: JSONObject().put("type", "string"),
+                )
+                "required" -> out.put("required", node.optJSONArray("required") ?: JSONArray())
+                else -> out.put(key, node.opt(key))
+            }
+        }
+        return out
+    }
+
+    // ── OpenAI shape → Gemini shape ─────────────────────────────────────────
+
+    private fun parse(raw: String): ModelReply {
+        val root = try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            throw BrainException("Groq sent something that wasn't JSON.")
+        }
+
+        val message = root.optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?: throw BrainException(
+                root.optJSONObject("error")?.optString("message")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Groq returned no answer.",
+            )
+
+        val parts = JSONArray()
+        val text = message.optString("content").takeIf { it.isNotBlank() }
+        if (text != null) parts.put(JSONObject().put("text", text))
+
+        val calls = mutableListOf<FunctionCall>()
+        val toolCalls = message.optJSONArray("tool_calls") ?: JSONArray()
+        for (i in 0 until toolCalls.length()) {
+            val function = toolCalls.optJSONObject(i)?.optJSONObject("function") ?: continue
+            val name = function.optString("name").takeIf { it.isNotBlank() } ?: continue
+            // Arguments arrive as a JSON *string*; a malformed one is still
+            // worth reporting back to the model as an empty call, not a crash.
+            val args = try {
+                JSONObject(function.optString("arguments").ifBlank { "{}" })
+            } catch (e: Exception) {
+                JSONObject()
+            }
+            calls += FunctionCall(name = name, args = args)
+            parts.put(
+                JSONObject().put(
+                    "functionCall",
+                    JSONObject().put("name", name).put("args", args),
+                ),
+            )
+        }
+
+        return ModelReply(
+            content = JSONObject().put("role", "model").put("parts", parts),
+            text = text?.trim(),
+            functionCalls = calls,
+        )
+    }
+
+    /** OpenAI-style error bodies carry error.message; the rest is noise. */
+    private fun errorText(raw: String): String {
+        val message = try {
+            JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
+        } catch (e: Exception) {
+            ""
+        }
+        return (message.takeIf { it.isNotBlank() } ?: raw).take(200)
+    }
+
+    private fun fatalText(code: Int, detail: String): String = when (code) {
+        401, 403 -> "That Groq key was refused — tap Key and check it."
+        400 -> "Groq refused the request ($detail)."
+        else -> "Groq said: $detail"
+    }
+
+    private fun elapsedMs(startedAt: Long): Long = (System.nanoTime() - startedAt) / 1_000_000
+
+    private sealed interface Attempt {
+        data class Ok(val reply: ModelReply) : Attempt
+
+        /** The model no longer exists for this key (404) — drop it. */
+        data class Gone(val message: String) : Attempt
+
+        /** Rate limit, overload or network: a working model that can't answer now. */
+        data class Busy(val message: String) : Attempt
+
+        /** The request or key itself is wrong; no other model will help. */
+        data class Fatal(val message: String) : Attempt
+    }
+
+    private companion object {
+        private val JSON = "application/json; charset=utf-8".toMediaType()
+
+        // Only models measured to answer *and* tool-call with this project's
+        // key (2026-11-15). Groq retires models without notice, which is why a
+        // 404 drops the model instead of failing the turn:
+        //   llama-3.1-8b-instant, llama-3.3-70b-versatile -> 404 model_not_found
+        private val MODELS = listOf(
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b",
+        )
+
+        private val SERVER_BUSY = setOf(500, 502, 503, 504)
+
+        private const val READ_TIMEOUT_S = 20L
+        private const val CALL_TIMEOUT_S = 22L
+
+        /** Stop walking the chain once a turn has already taken this long. */
+        private const val TURN_BUDGET_MS = 20_000L
+    }
+}

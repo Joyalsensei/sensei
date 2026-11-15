@@ -18,6 +18,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.sensei.phone.brain.Backend
 import com.sensei.phone.brain.GeminiClient
+import com.sensei.phone.brain.GroqClient
+import com.sensei.phone.brain.LlmChain
+import com.sensei.phone.brain.LlmClient
 import com.sensei.phone.brain.PhoneBrain
 import com.sensei.phone.brain.ToolRegistry
 import com.sensei.phone.databinding.ActivityMainBinding
@@ -115,8 +118,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun wireButtons() {
         binding.mic.setOnClickListener {
-            if (apiKey().isEmpty()) {
-                appendLine("SENSEI", "I need a Gemini API key first — tap Key.")
+            if (!hasProvider()) {
+                appendLine("SENSEI", "I need an AI key first — tap Key.")
                 showKeyDialog()
                 return@setOnClickListener
             }
@@ -166,14 +169,14 @@ class MainActivity : AppCompatActivity() {
         val text = raw.trim()
         if (text.isEmpty()) return
 
-        val key = apiKey()
-        if (key.isEmpty()) {
-            appendLine("SENSEI", "I need a Gemini API key first — tap Key.")
+        if (!hasProvider()) {
+            appendLine("SENSEI", "I need an AI key first — tap Key.")
             showKeyDialog()
             return
         }
 
-        val active = brain ?: PhoneBrain(GeminiClient(key), registry).also { brain = it }
+        val active = brain ?: buildBrain() ?: return
+        brain = active
         busy = true
         if (voice.isListening) voice.stopListening()
         appendLine("You", text)
@@ -312,32 +315,77 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun rebuildBrain() {
-        val key = apiKey()
-        brain = if (key.isEmpty()) null else PhoneBrain(GeminiClient(key), registry)
+        brain = buildBrain()
     }
 
+    /**
+     * Groq first, Gemini as the fallback.
+     *
+     * Groq's free plan allows about 1,000 requests a day *per model* and its
+     * models answer in roughly a second; Gemini's free per-model budget is what
+     * used to run out part-way through a conversation and strand the second
+     * message. Either key on its own is enough to talk to her.
+     */
+    private fun buildBrain(): PhoneBrain? {
+        val clients = mutableListOf<LlmClient>()
+        groqKey().takeIf { it.isNotEmpty() }?.let { clients += GroqClient(it) }
+        apiKey().takeIf { it.isNotEmpty() }?.let { clients += GeminiClient(it) }
+        return if (clients.isEmpty()) null else PhoneBrain(LlmChain(clients), registry)
+    }
+
+    private fun hasProvider(): Boolean = groqKey().isNotEmpty() || apiKey().isNotEmpty()
+
     private fun showKeyDialog() {
-        val input = EditText(this).apply {
-            hint = "Paste your Gemini API key"
+        // The field opens pre-filled, so select-all keeps a paste from
+        // appending to the key that is already there.
+        val groqInput = EditText(this).apply {
+            hint = "Groq API key (console.groq.com) — tried first"
+            setText(groqKey())
+            setSingleLine()
+            setSelectAllOnFocus(true)
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        val geminiInput = EditText(this).apply {
+            hint = "Gemini API key (Google AI Studio) — fallback"
             setText(apiKey())
             setSingleLine()
+            setSelectAllOnFocus(true)
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+            addView(groqInput)
+            addView(geminiInput)
         }
 
         AlertDialog.Builder(this)
-            .setTitle("Gemini API key")
-            .setMessage("Free-tier key from Google AI Studio. It stays on this phone.")
-            .setView(input)
+            .setTitle("AI keys")
+            .setMessage(
+                "Groq is used first — free tier, about 1,000 requests a day per model " +
+                    "and much faster replies. Gemini is the fallback for when Groq is " +
+                    "out. Either key alone is enough. Both stay on this phone.",
+            )
+            .setView(layout)
             .setPositiveButton("Save") { _, _ ->
-                prefs.edit().putString(KEY_API_KEY, input.text.toString().trim()).apply()
+                prefs.edit()
+                    .putString(KEY_GROQ_KEY, groqInput.text.toString().trim())
+                    .putString(KEY_API_KEY, geminiInput.text.toString().trim())
+                    .apply()
                 rebuildBrain()
                 setStatus("Ready")
-                toast("Key saved")
+                toast("Keys saved")
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun apiKey(): String = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
+
+    private fun groqKey(): String = prefs.getString(KEY_GROQ_KEY, "").orEmpty().trim()
 
     private fun pcUrl(): String = prefs.getString(KEY_PC_URL, "").orEmpty().trim()
 
@@ -367,6 +415,7 @@ class MainActivity : AppCompatActivity() {
     private companion object {
         const val PREFS = "sensei"
         const val KEY_API_KEY = "gemini_api_key"
+        const val KEY_GROQ_KEY = "groq_api_key"
         const val KEY_PC_URL = "pc_url"
         const val KEY_PC_TOKEN = "pc_token"
         // At most one sync a minute unless the user taps the button.

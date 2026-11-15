@@ -34,7 +34,9 @@ class BrainException(message: String) : Exception(message)
  * dropped for the session, and a call that never answers is cut off by its own
  * timeout so one silent model can't stall the whole turn.
  */
-class GeminiClient(private val apiKey: String) {
+class GeminiClient(private val apiKey: String) : LlmClient {
+
+    override val name: String = "Gemini"
 
     /** The model that most recently answered — tried first next turn. */
     private var preferred: String? = null
@@ -51,7 +53,7 @@ class GeminiClient(private val apiKey: String) {
         .callTimeout(CALL_TIMEOUT_S, TimeUnit.SECONDS)
         .build()
 
-    suspend fun generate(
+    override suspend fun generate(
         system: String,
         contents: JSONArray,
         declarations: JSONArray,
@@ -275,8 +277,10 @@ class GeminiClient(private val apiKey: String) {
         /** Longest single rate-limit wait worth sitting through mid-turn. */
         private const val MAX_INLINE_WAIT_MS = 8_000L
 
+        // Reached only when every provider has failed, so it must not blame
+        // one of them.
         private const val QUOTA_MESSAGE =
-            "I'm out of free Gemini quota on every model right now — it resets within a " +
+            "I'm out of free AI quota on every model right now — it resets within a " +
                 "minute, so ask me again shortly."
     }
 }
