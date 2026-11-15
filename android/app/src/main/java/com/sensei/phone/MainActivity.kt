@@ -23,6 +23,7 @@ import com.sensei.phone.brain.ToolRegistry
 import com.sensei.phone.databinding.ActivityMainBinding
 import com.sensei.phone.memory.MemoryStore
 import com.sensei.phone.sync.SyncClient
+import com.sensei.phone.sync.SyncException
 import com.sensei.phone.voice.PhoneVoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -213,19 +214,19 @@ class MainActivity : AppCompatActivity() {
                 val pushes = withContext(Dispatchers.IO) { memory.pendingPushes() }
                 val result = syncClient.sync(url, token, pushes)
                 val sent = pushes.filterNot { result.rejected.contains(it.text) }
-                val pulled = withContext(Dispatchers.IO) {
-                    memory.ackPushes(sent)
-                    memory.mergePulled(result.facts)
+                val mirrored = withContext(Dispatchers.IO) {
+                    memory.ackPushes(sent)   // PC stored these — leave the outbox
+                    memory.mergePulled(result.facts)  // PC list is canonical
                 }
                 lastSyncError = ""
                 if (!busy) {
                     setStatus(
-                        "Synced with laptop — ${sent.size} sent, $pulled new, " +
-                            "${memory.countMemories()} facts",
+                        "Synced with laptop — ${sent.size} sent, " +
+                            "${memory.countMemories()} facts known ($mirrored from laptop)",
                     )
                 }
             } catch (e: Exception) {
-                lastSyncError = e.message ?: "Laptop unreachable"
+                lastSyncError = friendlySyncError(e)
                 if (!busy) {
                     setStatus("$lastSyncError · ${memory.pendingSyncCount()} unsent")
                 }
@@ -235,6 +236,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    /**
+     * "Failed to connect to /100.x.y.z:8090" tells the user nothing they can
+     * act on. A token/sync error already carries a clear sentence; a network
+     * failure is almost always Tailscale being off or a stale laptop address.
+     */
+    private fun friendlySyncError(e: Exception): String =
+        if (e is SyncException) {
+            e.message ?: "Sync failed."
+        } else {
+            "Can't reach the laptop — is Tailscale on for both, and is that address current?"
+        }
 
     /** The button doubles as the queue indicator, so unsent facts are visible. */
     private fun updateSyncButton() {
@@ -250,7 +263,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPcDialog() {
         val urlInput = EditText(this).apply {
-            hint = "100.x.y.z (laptop's Tailscale address)"
+            // The 100.x address can change when Tailscale is reinstalled, so
+            // the laptop's MagicDNS machine name is the more durable choice.
+            hint = "laptop's Tailscale address (100.x.y.z) or machine name"
             setText(pcUrl())
             setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
@@ -259,6 +274,13 @@ class MainActivity : AppCompatActivity() {
             hint = "Token from the laptop"
             setText(pcToken())
             setSingleLine()
+            // The field opens pre-filled, so a plain paste used to APPEND the
+            // new token to the old one — the PC then answers "bad token" and
+            // nothing explains why. Select-all means a paste replaces it.
+            setSelectAllOnFocus(true)
+            // A token is not prose: no autocorrect, no capitalisation.
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -271,8 +293,9 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Laptop memory sync")
             .setMessage(
-                "Address of the laptop over Tailscale, and the SENSEI_PHONE_TOKEN " +
-                    "from its .env. Both stay on this phone. Hold Sync to change this later.",
+                "Address of the laptop over Tailscale — its 100.x.y.z address or " +
+                    "machine name — and the SENSEI_PHONE_TOKEN from its .env. " +
+                    "Both stay on this phone. Hold Sync to change this later.",
             )
             .setView(layout)
             .setPositiveButton("Save & sync") { _, _ ->

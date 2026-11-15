@@ -102,6 +102,10 @@ class SyncClient {
             ""
         }
         return when {
+            // The detail carries the length the laptop expected, which is the
+            // difference between "you pasted onto the old token" and "this is
+            // a different token entirely".
+            code == 401 && detail.isNotEmpty() -> "Laptop rejected the token — $detail"
             code == 401 -> "Laptop rejected the token."
             code == 503 -> "Sync is off on the laptop (no token set)."
             detail.isNotEmpty() -> "PC said: ${detail.take(120)}"

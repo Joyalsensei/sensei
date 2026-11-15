@@ -21,7 +21,10 @@ data class PendingPush(val outboxId: Long, val text: String, val createdAt: Long
  *   a dropped connection loses nothing.
  *
  * Pulled facts (saved on the PC) are inserted with `synced = 1` and never
- * journalled, which is what stops them echoing back up on the next sync.
+ * journalled, which is what stops them echoing back up on the next sync. The
+ * PC is canonical, so each pull REPLACES the `synced = 1` mirror instead of
+ * merging into it: a fact SENSEI corrected or deleted on the PC disappears
+ * here too, and no stale wording piles up next to the new one.
  */
 class MemoryStore(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
@@ -155,41 +158,53 @@ class MemoryStore(context: Context) :
     }
 
     /**
-     * Insert facts that came down from the PC. Facts already held here are
-     * skipped, and pulled rows are staged as `synced = 1` so they are never
-     * pushed back. Returns how many were new.
+     * Replace the phone's mirror of the PC's facts with [texts].
+     *
+     * Rows still waiting in the outbox are untouched (they are the phone's own
+     * unsynced writes), but every previously pulled row is dropped and the
+     * PC's list is re-inserted, so a fact corrected or removed on the PC is
+     * corrected or removed here too. Timestamps are spread just below `now` in
+     * the PC's order, so the newest PC facts stay the newest on the phone —
+     * otherwise every pull shares one millisecond and the prompt (which shows
+     * the most recent facts) surfaces an arbitrary older slice.
+     *
+     * Returns how many facts the mirror now holds.
      */
     fun mergePulled(texts: List<String>): Int {
         if (texts.isEmpty()) return 0
         val now = System.currentTimeMillis()
         val db = writableDatabase
-        var added = 0
+        var mirrored = 0
         db.beginTransaction()
         try {
-            for (raw in texts) {
+            db.execSQL("DELETE FROM memories WHERE synced = 1")
+            for ((index, raw) in texts.withIndex()) {
                 val text = raw.trim()
                 if (text.isEmpty()) continue
-                val exists = db.rawQuery(
+                val heldLocally = db.rawQuery(
                     "SELECT 1 FROM memories WHERE text = ? LIMIT 1",
                     arrayOf(text),
                 ).use { it.moveToFirst() }
-                if (exists) continue
+                if (heldLocally) {
+                    mirrored++
+                    continue
+                }
                 db.insert(
                     "memories",
                     null,
                     ContentValues().apply {
                         put("text", text)
-                        put("created_at", now)
+                        put("created_at", now - (texts.size - index) * 1_000L)
                         put("synced", 1)
                     },
                 )
-                added++
+                mirrored++
             }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        return added
+        return mirrored
     }
 
     /** How many facts this phone knows about, pulled ones included. */
