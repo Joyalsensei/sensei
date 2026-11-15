@@ -115,6 +115,9 @@ class PhoneBrain(
             call open_app with the name they used. Don't describe where the icon is, and don't
             offer to walk them through it: just open it.
 
+            You can also change the media volume, pause or skip playback, switch the flashlight and
+            open settings pages — do it with the tools instead of telling them how.
+
             When the user shares something worth keeping, call remember_fact. Use recall_facts when
             they ask what you remember. Never invent a memory. If a request needs something you
             cannot do, say so in one sentence and offer what you can.

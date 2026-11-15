@@ -1,0 +1,139 @@
+package com.sensei.phone.control
+
+import android.content.Context
+import android.content.Intent
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.provider.Settings
+import android.view.KeyEvent
+
+/**
+ * The handful of phone controls SENSEI is allowed to touch.
+ *
+ * Kept apart from [com.sensei.phone.brain.ToolRegistry] so the risky part — the
+ * actual system calls — is in one place and every entry point validates its own
+ * arguments. Nothing here reads user data; it only presses buttons the user
+ * could press.
+ */
+class PhoneControls(private val context: Context) {
+
+    private val audio: AudioManager? =
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private var torchOn = false
+
+    /**
+     * Volume as the user thinks of it: 0-100, or a direction.
+     *
+     * Music stream rather than ring, because "turn it up" while something is
+     * playing means the thing that is playing.
+     */
+    fun setVolume(command: String): String {
+        val manager = audio ?: return "This phone won't let me change the volume."
+        val wanted = command.trim().lowercase()
+        return try {
+            when (wanted) {
+                "up", "louder", "higher" -> {
+                    manager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
+                    "Louder."
+                }
+                "down", "quieter", "lower" -> {
+                    manager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+                    "Quieter."
+                }
+                "mute", "silent", "off" -> {
+                    manager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                    "Muted."
+                }
+                "max", "full", "loudest" -> {
+                    val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    manager.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0)
+                    "Volume at maximum."
+                }
+                else -> {
+                    val percent = wanted.filter { it.isDigit() }.toIntOrNull()
+                        ?: return "Tell me a number from 0 to 100, or say up, down, mute or max."
+                    val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    val level = percent.coerceIn(0, 100)
+                    // Round to the nearest step the stream actually has, so 40%
+                    // doesn't silently become 33% with no explanation.
+                    val step = (level * max + 50) / 100
+                    manager.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
+                    "Volume set to $level percent."
+                }
+            }
+        } catch (e: SecurityException) {
+            "Android blocked the volume change — is Do Not Disturb on?"
+        }
+    }
+
+    /** Play/pause, skip, stop — whatever is currently playing hears it. */
+    fun media(action: String): String {
+        val manager = audio ?: return "This phone won't let me control playback."
+        val key = when (action.trim().lowercase()) {
+            "play", "pause", "resume", "play_pause", "toggle", "" ->
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return "I know play, pause, next, previous and stop."
+        }
+        manager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+        manager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+        return when (key) {
+            KeyEvent.KEYCODE_MEDIA_NEXT -> "Skipped to the next track."
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "Went back a track."
+            KeyEvent.KEYCODE_MEDIA_STOP -> "Stopped playback."
+            else -> "Toggled playback."
+        }
+    }
+
+    /**
+     * Torch without opening the camera. No CAMERA permission is needed for this
+     * since Android 6, and asking for one would be a scary prompt for a lamp.
+     */
+    fun setTorch(state: String): String {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return "This phone has no camera service."
+        val on = when (state.trim().lowercase()) {
+            "on", "true", "yes" -> true
+            "off", "false", "no" -> false
+            "toggle", "" -> !torchOn
+            else -> return "Say on, off or toggle."
+        }
+        return try {
+            val id = manager.cameraIdList.firstOrNull { camera ->
+                manager.getCameraCharacteristics(camera)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return "This phone has no flashlight."
+            manager.setTorchMode(id, on)
+            torchOn = on
+            if (on) "Flashlight on." else "Flashlight off."
+        } catch (e: Exception) {
+            // Usually the camera is already open in another app.
+            "I couldn't reach the flashlight — another app may be using the camera."
+        }
+    }
+
+    /** A short whitelist of settings pages, each one a real Settings action. */
+    fun openSettings(page: String): String {
+        val (action, label) = when (page.trim().lowercase()) {
+            "", "settings", "main" -> Settings.ACTION_SETTINGS to "Settings"
+            "wifi", "wi-fi", "wireless", "network" -> Settings.ACTION_WIFI_SETTINGS to "Wi-Fi"
+            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS to "Bluetooth"
+            "display", "screen", "brightness" -> Settings.ACTION_DISPLAY_SETTINGS to "Display"
+            "sound", "audio", "volume" -> Settings.ACTION_SOUND_SETTINGS to "Sound"
+            "battery", "power" -> Settings.ACTION_BATTERY_SAVER_SETTINGS to "Battery saver"
+            "apps", "applications", "app" -> Settings.ACTION_APPLICATION_SETTINGS to "Apps"
+            "location", "gps" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS to "Location"
+            "data", "mobile data", "sim" -> Settings.ACTION_DATA_ROAMING_SETTINGS to "Mobile data"
+            "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS to "Storage"
+            else -> return "I don't know a '$page' page. I can open Wi-Fi, Bluetooth, display, " +
+                "sound, battery, apps, location, data or storage."
+        }
+        // startActivity from a non-Activity context needs the task flag.
+        context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "Opened $label settings."
+    }
+}

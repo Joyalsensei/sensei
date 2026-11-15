@@ -2,6 +2,7 @@ package com.sensei.phone.brain
 
 import android.content.Context
 import android.content.Intent
+import com.sensei.phone.control.PhoneControls
 import com.sensei.phone.memory.MemoryStore
 import com.sensei.phone.sync.RelayClient
 import com.sensei.phone.sync.RelayException
@@ -32,6 +33,7 @@ class Tool(
 class ToolRegistry(
     private val context: Context,
     private val memory: MemoryStore,
+    private val controls: PhoneControls = PhoneControls(context),
     /** Null when the user hasn't set up a laptop yet — then there is nothing
      *  the PC can do and its tools simply don't exist. */
     private val relay: RelayClient? = null,
@@ -84,6 +86,45 @@ class ToolRegistry(
             parameters = objectSchema("app" to "The app name as the user said it, e.g. YouTube."),
         ) { args ->
             openApp(args.optString("app"))
+        },
+        Tool(
+            name = "set_volume",
+            description = "Change the phone's media volume. Use for \"turn it up\", \"louder\", " +
+                "\"volume 30\", \"mute\".",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "level" to "A number from 0 to 100, or one of: up, down, mute, max.",
+            ),
+        ) { args ->
+            withContext(Dispatchers.Main) { controls.setVolume(args.optString("level")) }
+        },
+        Tool(
+            name = "media_control",
+            description = "Control whatever is playing on the phone: play, pause, next track, " +
+                "previous track, stop.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "action" to "One of: play_pause, play, pause, next, previous, stop.",
+            ),
+        ) { args ->
+            withContext(Dispatchers.Main) { controls.media(args.optString("action")) }
+        },
+        Tool(
+            name = "flashlight",
+            description = "Turn the phone's flashlight (torch) on or off, or toggle it.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema("state" to "One of: on, off, toggle."),
+        ) { args ->
+            withContext(Dispatchers.Main) { controls.setTorch(args.optString("state")) }
+        },
+        Tool(
+            name = "open_settings",
+            description = "Open a page of the phone's Settings: Wi-Fi, Bluetooth, display, sound, " +
+                "battery, apps, location, mobile data, storage.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema("page" to "The settings page name, e.g. wifi or bluetooth."),
+        ) { args ->
+            withContext(Dispatchers.Main) { controls.openSettings(args.optString("page")) }
         },
     ) + laptopTools()
 
