@@ -518,7 +518,12 @@ class Standby:
             try:
                 from sensei.dashboard import start_in_thread
 
-                start_in_thread(open_browser=False)
+                # Open the control room at login: the standby used to host the
+                # HUD silently, so SENSEI booted with a voice but no page to
+                # look at. Reused HUDs (one already serving 8090) are opened
+                # too, so the tab appears either way.
+                open_tab = os.environ.get("SENSEI_BOOT_HUD_TAB", "1").strip() != "0"
+                start_in_thread(open_browser=open_tab)
                 logger.info("HUD hosting on http://127.0.0.1:8090")
             except Exception as exc:
                 logger.warning("HUD failed to start: %s", exc)

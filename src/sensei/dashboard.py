@@ -460,8 +460,18 @@ def _require_phone(request: Request) -> None:
             status_code=503,
             detail=f"Phone sync is off: set {_PHONE_TOKEN_ENV} in .env on the PC.",
         )
-    if request.headers.get("x-sensei-token", "").strip() != expected:
-        raise HTTPException(status_code=401, detail="Bad token.")
+    received = request.headers.get("x-sensei-token", "").strip()
+    if received != expected:
+        # Lengths, never the values. The phone shows this sentence, so a paste
+        # that appended to the old token (35 chars) is distinguishable from a
+        # token this dashboard doesn't have (32 chars, wrong key).
+        raise HTTPException(
+            status_code=401,
+            detail=(
+                f"Bad token — the phone sent {len(received)} characters, "
+                f"the laptop's has {len(expected)}."
+            ),
+        )
 
 
 @app.get("/phone/health")
@@ -506,7 +516,14 @@ async def phone_sync(request: Request) -> dict[str, Any]:
             logger.warning("Phone sync: couldn't merge %r", text[:80], exc_info=True)
             rejected.append(text)
 
-    facts = [f["text"] for f in list_facts() if f.get("text")]
+    # `untrusted` facts are searchable here but deliberately kept out of
+    # SENSEI's prompt — exporting them would sneak them past that guard, since
+    # the phone puts every fact it holds straight into its system prompt.
+    facts = [
+        f["text"]
+        for f in list_facts()
+        if f.get("text") and f.get("trust") != "untrusted"
+    ]
     if accepted:
         logger.info("Phone sync: merged %s fact(s) from the phone", len(accepted))
     return {
@@ -646,8 +663,32 @@ def index() -> HTMLResponse:
 # ── Running modes ────────────────────────────────────────────────────────────
 
 def _port_free(host: str, port: int) -> bool:
+    """True when nothing is already answering on ``host:port``.
+
+    A plain ``bind()`` is not enough on Windows: SO_REUSEADDR lets a second
+    socket bind a port another process already holds, so the check reports
+    "free" while a live HUD is serving there. A second uvicorn then splits
+    incoming connections with the first — the phone (and the browser) get an
+    intermittent "not responding" / dead WebSocket instead of the page.
+    Probe with a real TCP connect first; bind() stays as the fallback for
+    platforms that do refuse a double bind.
+    """
+    probes = ["127.0.0.1"]
+    if host not in ("", "0.0.0.0", "::", "127.0.0.1", "localhost"):
+        probes.append(host)
+    for target in probes:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.4)
+            try:
+                if probe.connect_ex((target, port)) == 0:
+                    return False  # something is already listening
+            except OSError:
+                pass
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # POSIX: SO_REUSEADDR only skips TIME_WAIT leftovers. On Windows it
+        # is what masks a live listener, so leave it off there.
+        if os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind((host, port))
             return True
