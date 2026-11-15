@@ -74,7 +74,7 @@ import psutil
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse
 
-from sensei import hud_state
+from sensei import hud_state, phone_tools
 from sensei.memory_store import _DB_PATH, add_fact, count_facts, list_facts
 
 logger = logging.getLogger(__name__)
@@ -479,6 +479,40 @@ def phone_health(request: Request) -> dict[str, Any]:
     """Tiny handshake so the phone can report "PC reachable" honestly."""
     _require_phone(request)
     return {"ok": True, "name": "PC", "facts": count_facts()}
+
+
+@app.post("/phone/tool")
+async def phone_tool(request: Request) -> dict[str, Any]:
+    """Run one whitelisted laptop action for the phone — the relay's PC half.
+
+    Body: ``{"tool": "open_url", "args": {"url": ...}}``. The phone names an
+    action from a fixed list rather than sending a command, and only http(s)
+    links are accepted, so this can't be turned into a remote shell.
+    """
+    _require_phone(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    tool = str(body.get("tool") or "").strip()
+    args = body.get("args")
+    if not isinstance(args, dict):
+        args = {}
+    if not tool:
+        raise HTTPException(status_code=422, detail="No tool named.")
+
+    # webbrowser.open blocks (and pauses for mic feedback), so keep it off the
+    # event loop that also serves the HUD socket.
+    try:
+        result = await asyncio.to_thread(phone_tools.run, tool, args)
+    except phone_tools.UnknownTool as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except phone_tools.ToolError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    logger.info("Phone relay: %s -> %s", tool, result)
+    return {"ok": True, "tool": tool, "result": result}
 
 
 @app.post("/phone/sync")
