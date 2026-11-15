@@ -13,7 +13,9 @@ import org.json.JSONObject
 class PhoneBrain(
     private val client: LlmClient,
     private val registry: ToolRegistry,
-    private val backend: Backend = Backend.PHONE,
+    /** Read per request, so the laptop coming or going doesn't reset the
+     *  conversation the way rebuilding the brain would. */
+    private val backend: () -> Backend = { Backend.PHONE },
 ) {
     private val history = mutableListOf<JSONObject>()
 
@@ -25,7 +27,7 @@ class PhoneBrain(
             val reply = client.generate(
                 system = buildSystemPrompt(),
                 contents = JSONArray(history),
-                declarations = registry.declarationsFor(backend),
+                declarations = registry.declarationsFor(backend()),
             )
 
             // Echo the model turn back so the next request has the full pair.
@@ -41,7 +43,7 @@ class PhoneBrain(
 
             val responses = JSONArray()
             for (call in calls) {
-                val tool = registry.find(call.name, backend)
+                val tool = registry.find(call.name, backend())
                 val result = tool?.run(call.args)
                     ?: "That tool isn't available in this mode."
                 responses.put(
@@ -67,7 +69,17 @@ class PhoneBrain(
         } else {
             "Things you remember about the user:\n" + facts.joinToString("\n") { "- $it" }
         }
-        return BASE_PROMPT + "\n\n" + memory
+        val reach = if (backend() == Backend.PC) {
+            "The user's Windows laptop is reachable right now. Anything that has to happen " +
+                "there — opening a tab, a web search in their desktop browser — is offered as " +
+                "a tool ending in _on_laptop: use it when they ask for something on the " +
+                "laptop or PC. Everything else still runs on this phone."
+        } else {
+            "This phone is on its own: the laptop isn't reachable, so never claim you opened " +
+                "a tab, took a screenshot or touched PC files. Say plainly that it needs the " +
+                "laptop, and only offer actions you have tools for."
+        }
+        return BASE_PROMPT + "\n\n" + reach + "\n\n" + memory
     }
 
     private fun userMessage(text: String): JSONObject =
@@ -98,10 +110,6 @@ class PhoneBrain(
             You are SENSEI, the user's personal voice assistant, running on their Android phone.
             Speak in short, natural, spoken sentences. No markdown, no bullet lists, no code blocks.
             Be direct and a little warm; you may call the user "boss" occasionally, not every sentence.
-
-            Right now you run entirely on the phone. The user's Windows PC is not reachable in this
-            build, so never claim you opened a desktop app, took a screenshot, or touched PC files —
-            say plainly that those need the PC. Only offer actions you have tools for.
 
             When the user shares something worth keeping, call remember_fact. Use recall_facts when
             they ask what you remember. Never invent a memory. If a request needs something you

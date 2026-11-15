@@ -25,6 +25,7 @@ import com.sensei.phone.brain.PhoneBrain
 import com.sensei.phone.brain.ToolRegistry
 import com.sensei.phone.databinding.ActivityMainBinding
 import com.sensei.phone.memory.MemoryStore
+import com.sensei.phone.sync.RelayClient
 import com.sensei.phone.sync.SyncClient
 import com.sensei.phone.sync.SyncException
 import com.sensei.phone.voice.PhoneVoice
@@ -50,7 +51,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var registry: ToolRegistry
     private lateinit var voice: PhoneVoice
     private val syncClient = SyncClient()
+    private val relay = RelayClient()
 
+    private var backendMode = Backend.PHONE
+    /** Duration of the last turn, so "slow" can be attributed instead of guessed. */
+    private var lastTurnMs = 0L
     private var brain: PhoneBrain? = null
     private var busy = false
     private var syncing = false
@@ -74,10 +79,11 @@ class MainActivity : AppCompatActivity() {
 
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         memory = MemoryStore(this)
-        registry = ToolRegistry(memory)
+        relay.update(pcUrl(), pcToken())
+        registry = ToolRegistry(memory, relay)
         voice = PhoneVoice(this)
 
-        binding.chip.text = Backend.PHONE.label
+        binding.chip.text = backendMode.label
         binding.transcript.movementMethod = ScrollingMovementMethod()
 
         wireVoice()
@@ -87,7 +93,7 @@ class MainActivity : AppCompatActivity() {
         // The first line names the build: after an install it is the quickest
         // way to tell a new APK from the one that was already there.
         appendLine("SENSEI", "Ready (v${versionLabel()}). Tap Talk and speak, or type below.")
-        setStatus("Ready")
+        showReady()
         updateSyncButton()
         syncNow(force = true)
     }
@@ -114,7 +120,7 @@ class MainActivity : AppCompatActivity() {
             toast(message)
         }
         voice.onSpeakingChanged = { speaking ->
-            if (speaking) setStatus("Speaking…") else if (!busy) setStatus("Ready")
+            if (speaking) setStatus("Speaking…") else if (!busy) showReady()
         }
     }
 
@@ -185,14 +191,17 @@ class MainActivity : AppCompatActivity() {
         setStatus("Thinking…")
 
         lifecycleScope.launch {
+            val startedAt = System.currentTimeMillis()
             try {
                 val reply = active.ask(text)
+                lastTurnMs = System.currentTimeMillis() - startedAt
                 appendLine("SENSEI", reply)
                 setStatus("Speaking…")
                 voice.speak(reply)
             } catch (e: Exception) {
+                lastTurnMs = System.currentTimeMillis() - startedAt
                 appendLine("SENSEI", "I couldn't think that through: ${e.message ?: "unknown error"}")
-                setStatus("Ready")
+                showReady()
             } finally {
                 busy = false
                 // A turn may have saved a fact — ship it while the app is warm.
@@ -224,6 +233,9 @@ class MainActivity : AppCompatActivity() {
                     memory.mergePulled(result.facts)  // PC list is canonical
                 }
                 lastSyncError = ""
+                // The sync answering means the laptop is there, which is what
+                // decides whether the laptop-only tools exist this turn.
+                setBackendMode(Backend.PC)
                 if (!busy) {
                     setStatus(
                         "Synced with laptop — ${sent.size} sent, " +
@@ -232,6 +244,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 lastSyncError = friendlySyncError(e)
+                setBackendMode(Backend.PHONE)
                 if (!busy) {
                     setStatus("$lastSyncError · ${memory.pendingSyncCount()} unsent")
                 }
@@ -247,6 +260,16 @@ class MainActivity : AppCompatActivity() {
      * act on. A token/sync error already carries a clear sentence; a network
      * failure is almost always Tailscale being off or a stale laptop address.
      */
+    /**
+     * The chip reports reachability, and the tool list follows it — the laptop
+     * tools are only offered while the laptop is actually answering.
+     */
+    private fun setBackendMode(mode: Backend) {
+        if (mode == backendMode) return
+        backendMode = mode
+        binding.chip.text = mode.label
+    }
+
     private fun friendlySyncError(e: Exception): String =
         if (e is SyncException) {
             e.message ?: "Sync failed."
@@ -308,6 +331,7 @@ class MainActivity : AppCompatActivity() {
                     .putString(KEY_PC_URL, urlInput.text.toString().trim())
                     .putString(KEY_PC_TOKEN, tokenInput.text.toString().trim())
                     .apply()
+                relay.update(pcUrl(), pcToken())
                 lastSyncAt = 0
                 updateSyncButton()
                 syncNow(force = true)
@@ -332,7 +356,15 @@ class MainActivity : AppCompatActivity() {
         val clients = mutableListOf<LlmClient>()
         groqKey().takeIf { it.isNotEmpty() }?.let { clients += GroqClient(it) }
         apiKey().takeIf { it.isNotEmpty() }?.let { clients += GeminiClient(it) }
-        return if (clients.isEmpty()) null else PhoneBrain(LlmChain(clients), registry)
+        return if (clients.isEmpty()) null else PhoneBrain(LlmChain(clients), registry) { backendMode }
+    }
+
+    /**
+     * Idle status that also reports how long the last turn took. Without a
+     * number there is no way to tell "the model is slow" from "speech is slow".
+     */
+    private fun showReady() {
+        setStatus(if (lastTurnMs > 0) "Ready · last turn ${lastTurnMs} ms" else "Ready")
     }
 
     private fun hasProvider(): Boolean = groqKey().isNotEmpty() || apiKey().isNotEmpty()

@@ -1,6 +1,8 @@
 package com.sensei.phone.brain
 
 import com.sensei.phone.memory.MemoryStore
+import com.sensei.phone.sync.RelayClient
+import com.sensei.phone.sync.RelayException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -25,7 +27,12 @@ class Tool(
     val run: suspend (JSONObject) -> String,
 )
 
-class ToolRegistry(private val memory: MemoryStore) {
+class ToolRegistry(
+    private val memory: MemoryStore,
+    /** Null when the user hasn't set up a laptop yet — then there is nothing
+     *  the PC can do and its tools simply don't exist. */
+    private val relay: RelayClient? = null,
+) {
 
     private val tools = listOf(
         Tool(
@@ -63,7 +70,7 @@ class ToolRegistry(private val memory: MemoryStore) {
             LocalDateTime.now()
                 .format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy, h:mm a"))
         },
-    )
+    ) + laptopTools()
 
     fun toolsFor(backend: Backend): List<Tool> = tools.filter { tool ->
         when (tool.scope) {
@@ -93,6 +100,61 @@ class ToolRegistry(private val memory: MemoryStore) {
     /** Recent facts to put straight into the system prompt. */
     suspend fun recentFactsForPrompt(limit: Int): List<String> =
         withContext(Dispatchers.IO) { memory.recall("", limit) }
+
+    /**
+     * Actions only the laptop can do.
+     *
+     * They are [ToolScope.PC], so the model doesn't see them unless the laptop
+     * answered its health check — a capable model offered a dead tool will call
+     * it, promise the user a tab, and only then discover there is nothing there.
+     */
+    private fun laptopTools(): List<Tool> {
+        val relay = this.relay ?: return emptyList()
+        return listOf(
+            Tool(
+                name = "open_url_on_laptop",
+                description = "Open a link in the browser on the user's Windows laptop — not " +
+                    "on this phone. Use when they ask for something on the laptop or PC.",
+                scope = ToolScope.PC,
+                parameters = objectSchema("url" to "The link to open, e.g. https://youtube.com."),
+            ) { args ->
+                laptop(relay, "open_url", JSONObject().put("url", args.optString("url")))
+            },
+            Tool(
+                name = "search_web_on_laptop",
+                description = "Run a Google search in the browser on the user's Windows laptop.",
+                scope = ToolScope.PC,
+                parameters = objectSchema("query" to "What to search for."),
+            ) { args ->
+                laptop(relay, "search_web", JSONObject().put("query", args.optString("query")))
+            },
+            Tool(
+                name = "search_youtube_on_laptop",
+                description = "Run a YouTube search in the browser on the user's Windows laptop.",
+                scope = ToolScope.PC,
+                parameters = objectSchema("query" to "What to search for on YouTube."),
+            ) { args ->
+                laptop(
+                    relay,
+                    "search_youtube",
+                    JSONObject().put("query", args.optString("query")),
+                )
+            },
+        )
+    }
+
+    /**
+     * A failed relay is reported as text, not thrown: the model can then tell
+     * the user the laptop didn't answer instead of the whole turn collapsing.
+     */
+    private suspend fun laptop(relay: RelayClient, tool: String, args: JSONObject): String =
+        try {
+            relay.call(tool, args)
+        } catch (e: RelayException) {
+            e.message ?: "The laptop didn't answer."
+        } catch (e: Exception) {
+            "The laptop isn't reachable right now."
+        }
 
     private fun objectSchema(vararg properties: Pair<String, String>): JSONObject {
         val props = JSONObject()
