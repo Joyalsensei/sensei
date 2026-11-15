@@ -7,6 +7,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import java.util.Locale
 
 /**
@@ -29,11 +30,17 @@ class PhoneVoice(private val context: Context) {
     private var ttsReady = false
     private var recognizer: SpeechRecognizer? = null
 
+    /** Chosen engine voice, by name; null means "pick the best one". */
+    private var preferredVoice: String? = null
+
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) {
+                // Order matters: setting the language resets the voice, so the
+                // chosen one is applied after it.
                 tts?.language = Locale.getDefault()
+                applyVoice(preferredVoice)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         onSpeakingChanged?.invoke(true)
@@ -83,6 +90,55 @@ class PhoneVoice(private val context: Context) {
         isListening = false
         recognizer?.stopListening()
         onListeningChanged?.invoke(false)
+    }
+
+    /**
+     * Voices this phone can speak with, best first.
+     *
+     * The engine's default is often the compact voice, which is exactly why it
+     * sounds robotic; the higher-quality ones are usually installed already and
+     * never get used. Network voices are kept, since they are the best sounding
+     * on most phones, but local ones are ranked above them at equal quality so
+     * she still talks with no data.
+     */
+    fun voices(): List<Voice> {
+        val engine = tts ?: return emptyList()
+        if (!ttsReady) return emptyList()
+        val wanted = Locale.getDefault()
+        return runCatching { engine.voices?.toList().orEmpty() }
+            .getOrDefault(emptyList())
+            .filter { voice ->
+                voice.locale.language == wanted.language &&
+                    !voice.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+            }
+            .sortedByDescending { score(it, wanted) }
+    }
+
+    /** Name of the voice actually in use, for showing in the picker. */
+    fun currentVoice(): String? = runCatching { tts?.voice?.name }.getOrNull()
+
+    fun setPreferredVoice(name: String?) {
+        preferredVoice = name
+        applyVoice(name)
+    }
+
+    private fun applyVoice(name: String?) {
+        val engine = tts ?: return
+        if (!ttsReady) return
+        val chosen = if (name.isNullOrBlank()) {
+            voices().firstOrNull()
+        } else {
+            voices().firstOrNull { it.name == name } ?: voices().firstOrNull()
+        } ?: return
+        runCatching { engine.voice = chosen }
+    }
+
+    private fun score(voice: Voice, wanted: Locale): Int {
+        var score = 0
+        if (voice.quality >= Voice.QUALITY_HIGH) score += 4
+        if (voice.locale.country == wanted.country) score += 2
+        if (!voice.isNetworkConnectionRequired) score += 1
+        return score
     }
 
     fun speak(text: String) {

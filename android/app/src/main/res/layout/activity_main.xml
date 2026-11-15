@@ -45,6 +45,13 @@
             android:textSize="12sp" />
 
         <Button
+            android:id="@+id/voiceButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Voice"
+            android:textSize="12sp" />
+
+        <Button
             android:id="@+id/keyButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

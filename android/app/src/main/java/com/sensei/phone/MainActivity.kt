@@ -84,6 +84,7 @@ class MainActivity : AppCompatActivity() {
         relay.update(pcUrl(), pcToken())
         registry = ToolRegistry(this, memory, relay)
         voice = PhoneVoice(this)
+        voice.setPreferredVoice(prefs.getString(KEY_VOICE, null))
 
         binding.chip.text = backendMode.label
         binding.transcript.movementMethod = ScrollingMovementMethod()
@@ -118,6 +119,38 @@ class MainActivity : AppCompatActivity() {
         // Returning to the app is the natural moment to catch up; the throttle
         // keeps a brief app-switch from hammering the laptop.
         syncNow(force = false)
+    }
+
+    /**
+     * Pick which engine voice she speaks with.
+     *
+     * Whose voice sounds right is subjective, so this is a list rather than me
+     * hardcoding my favourite: the names and quality flags are the phone's own,
+     * and the chosen one is remembered across launches.
+     */
+    private fun showVoiceDialog() {
+        val voices = voice.voices()
+        if (voices.isEmpty()) {
+            toast("The speech engine is still starting — try again in a second.")
+            return
+        }
+        val labels = voices.map { item ->
+            val quality = if (item.quality >= android.speech.tts.Voice.QUALITY_HIGH) " · high" else ""
+            val offline = if (item.isNetworkConnectionRequired) " · needs data" else ""
+            "${item.name}$quality$offline"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Voice")
+            .setItems(labels) { _, index ->
+                val chosen = voices[index]
+                prefs.edit().putString(KEY_VOICE, chosen.name).apply()
+                voice.setPreferredVoice(chosen.name)
+                appendLine("SENSEI", "Voice set to ${chosen.name}.")
+                voice.speak("This is how I sound, boss.")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun wireVoice() {
@@ -161,6 +194,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.keyButton.setOnClickListener { showKeyDialog() }
+        binding.voiceButton.setOnClickListener { showVoiceDialog() }
 
         binding.syncButton.setOnClickListener {
             if (pcUrl().isEmpty() || pcToken().isEmpty()) showPcDialog() else syncNow(force = true)
@@ -472,6 +506,7 @@ class MainActivity : AppCompatActivity() {
         const val PREFS = "sensei"
         const val KEY_API_KEY = "gemini_api_key"
         const val KEY_GROQ_KEY = "groq_api_key"
+        const val KEY_VOICE = "tts_voice"
         const val KEY_PC_URL = "pc_url"
         const val KEY_PC_TOKEN = "pc_token"
         // At most one sync a minute unless the user taps the button.
