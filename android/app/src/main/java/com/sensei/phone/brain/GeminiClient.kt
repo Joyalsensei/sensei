@@ -155,8 +155,9 @@ class GeminiClient(private val apiKey: String) : LlmClient {
                 }
             }
         } catch (e: IOException) {
-            // Timeout or no network: this model isn't answering. Move on.
-            Attempt.Busy("network: ${e.message}", 0L)
+            // Timeout or no network: this model isn't answering. Move on, and
+            // keep a sentence the user can act on for if every model fails.
+            Attempt.Busy(networkText(e), 0L)
         }
     }
 

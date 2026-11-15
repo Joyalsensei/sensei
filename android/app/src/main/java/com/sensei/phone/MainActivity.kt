@@ -80,7 +80,7 @@ class MainActivity : AppCompatActivity() {
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         memory = MemoryStore(this)
         relay.update(pcUrl(), pcToken())
-        registry = ToolRegistry(memory, relay)
+        registry = ToolRegistry(this, memory, relay)
         voice = PhoneVoice(this)
 
         binding.chip.text = backendMode.label

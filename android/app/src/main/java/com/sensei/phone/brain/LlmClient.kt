@@ -1,6 +1,10 @@
 package com.sensei.phone.brain
 
 import org.json.JSONArray
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 /**
  * One provider that can play a turn of the agent loop.
@@ -18,6 +22,20 @@ interface LlmClient {
         contents: JSONArray,
         declarations: JSONArray,
     ): ModelReply
+}
+
+/**
+ * Name a transport failure in words the user can act on.
+ *
+ * A phone with no data, a captive portal and a dead DNS server all look the
+ * same from inside OkHttp, and its raw message ("Unable to resolve host ...")
+ * reads to the user as a vague connection error they can't do anything about.
+ */
+fun networkText(e: IOException): String = when (e) {
+    is UnknownHostException -> "This phone has no internet — check Wi-Fi or mobile data."
+    is SocketTimeoutException -> "The network is too slow to answer right now."
+    is ConnectException -> "Couldn't reach the AI service — is the phone online?"
+    else -> "Network problem: ${e.message ?: "the request didn't go through"}."
 }
 
 /**
@@ -61,6 +79,10 @@ class LlmChain(providers: List<LlmClient>) : LlmClient {
                 return reply
             } catch (e: BrainException) {
                 lastProblem = e
+            } catch (e: IOException) {
+                // A provider that can't be reached shouldn't end the turn: the
+                // other one may still answer over a working route.
+                lastProblem = BrainException(networkText(e))
             }
         }
 

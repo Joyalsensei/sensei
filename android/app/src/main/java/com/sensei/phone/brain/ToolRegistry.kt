@@ -1,5 +1,7 @@
 package com.sensei.phone.brain
 
+import android.content.Context
+import android.content.Intent
 import com.sensei.phone.memory.MemoryStore
 import com.sensei.phone.sync.RelayClient
 import com.sensei.phone.sync.RelayException
@@ -28,6 +30,7 @@ class Tool(
 )
 
 class ToolRegistry(
+    private val context: Context,
     private val memory: MemoryStore,
     /** Null when the user hasn't set up a laptop yet — then there is nothing
      *  the PC can do and its tools simply don't exist. */
@@ -69,6 +72,18 @@ class ToolRegistry(
         ) {
             LocalDateTime.now()
                 .format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy, h:mm a"))
+        },
+        Tool(
+            name = "open_app",
+            description = "Open an app installed on the user's phone: YouTube, WhatsApp, " +
+                "Instagram, Camera, Settings, Chrome. Use whenever they ask to open, launch " +
+                "or start something on the phone. This does not work for the laptop.",
+            // Opening an app on the phone works whether or not the laptop is
+            // reachable, so this is not tied to the active backend.
+            scope = ToolScope.BOTH,
+            parameters = objectSchema("app" to "The app name as the user said it, e.g. YouTube."),
+        ) { args ->
+            openApp(args.optString("app"))
         },
     ) + laptopTools()
 
@@ -142,6 +157,48 @@ class ToolRegistry(
             },
         )
     }
+
+    /**
+     * Launch an installed app by the name the user said.
+     *
+     * Matching is deliberately forgiving — "you tube" and "youtube" are the
+     * same request — and it never guesses at something that isn't installed,
+     * because "opened YouTube" when nothing happened is worse than a refusal.
+     */
+    private suspend fun openApp(raw: String): String = withContext(Dispatchers.IO) {
+        val wanted = appKey(raw)
+        if (wanted.isEmpty()) return@withContext "Which app do you want me to open?"
+
+        val apps = installedApps()
+        val match = apps.firstOrNull { appKey(it.first) == wanted }
+            ?: apps.firstOrNull { appKey(it.first).startsWith(wanted) }
+            ?: apps.firstOrNull { appKey(it.first).contains(wanted) }
+            ?: apps.firstOrNull { appKey(it.second.substringAfterLast('.')) == wanted }
+            ?: return@withContext "I couldn't find an app called '$raw' on this phone."
+
+        val intent = context.packageManager.getLaunchIntentForPackage(match.second)
+            ?: return@withContext "${match.first} can't be opened from here."
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        withContext(Dispatchers.Main) { context.startActivity(intent) }
+        "Opened ${match.first}."
+    }
+
+    /** Everything the launcher would show; requires the launcher <queries> entry. */
+    private fun installedApps(): List<Pair<String, String>> {
+        val pm = context.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return pm.queryIntentActivities(launcher, 0)
+            .mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                info.loadLabel(pm).toString().trim() to pkg
+            }
+            .filter { it.first.isNotEmpty() }
+            .distinctBy { it.second }
+    }
+
+    /** "You Tube" and "YouTube" are the same app. */
+    private fun appKey(name: String): String =
+        name.lowercase().filter { it.isLetterOrDigit() }
 
     /**
      * A failed relay is reported as text, not thrown: the model can then tell
