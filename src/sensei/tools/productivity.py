@@ -17,6 +17,33 @@ from sensei.tools.base import _fetch_json, _GEO_TIMEOUT
 
 _NOTES_DIR = Path.home() / "Documents" / "sensei_notes"
 
+
+def save_note(text: str, when: datetime | None = None) -> Path:
+    """Write one note as a timestamped text file, and return the path.
+
+    The single place notes are written, so a note dictated to the phone and a
+    note saved by voice on the laptop end up as the same kind of file and show
+    up in the same `read_notes` listing.
+
+    The filename comes from the note's own time, which also makes a retried
+    sync idempotent: the same note re-sent lands on the same name instead of
+    piling up. A genuine second note from the same second keeps the millis in
+    its name rather than overwriting the first.
+    """
+    _NOTES_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = (when or datetime.now()).strftime("%Y-%m-%d_%H-%M-%S")
+    path = _NOTES_DIR / f"note_{stamp}.txt"
+    body = text.strip()
+    if path.exists():
+        try:
+            if path.read_text(encoding="utf-8", errors="replace").strip() == body:
+                return path
+        except Exception:
+            pass
+        path = _NOTES_DIR / f"note_{stamp}_{int((when or datetime.now()).timestamp() * 1000) % 1000:03d}.txt"
+    path.write_text(body, encoding="utf-8")
+    return path
+
 _APP_MAP = {
     "notepad": "notepad.exe",
     "calculator": "calc.exe",
@@ -81,10 +108,7 @@ def register(mcp):
         Notes are saved to Documents/sensei_notes/ as text files.
         """
         try:
-            _NOTES_DIR.mkdir(parents=True, exist_ok=True)
-            timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-            path = _NOTES_DIR / f"note_{timestamp}.txt"
-            path.write_text(text.strip(), encoding="utf-8")
+            path = save_note(text)
             return f"Note saved: {path.name}"
         except Exception as exc:
             return f"Could not save note: {exc}"

@@ -2,6 +2,7 @@ package com.sensei.phone.brain
 
 import android.content.Context
 import android.content.Intent
+import com.sensei.phone.control.Agenda
 import com.sensei.phone.control.Info
 import com.sensei.phone.control.PhoneControls
 import com.sensei.phone.control.Scheduler
@@ -45,6 +46,7 @@ class ToolRegistry(
     private val scheduler: Scheduler = Scheduler(context),
     private val info: Info = Info(context),
     private val selfCheck: SelfCheck = SelfCheck(context),
+    private val agenda: Agenda = Agenda(context),
 ) {
 
     private val tools = listOf(
@@ -172,6 +174,19 @@ class ToolRegistry(
             parameters = objectSchema("state" to "One of: on, off, toggle."),
         ) { args ->
             withContext(Dispatchers.Main) { controls.setTorch(args.optString("state")) }
+        },
+        Tool(
+            name = "read_calendar",
+            description = "Say what is already on the phone's calendar. Use for \"what's on " +
+                "today\", \"anything tomorrow\", \"what does my week look like\". This reads " +
+                "the calendar; add_calendar_event writes to it.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "range" to "One of: today, tomorrow, week. Defaults to today.",
+                optional = setOf("range"),
+            ),
+        ) { args ->
+            agenda.whatsOn(args.optString("range"))
         },
         Tool(
             name = "call_contact",

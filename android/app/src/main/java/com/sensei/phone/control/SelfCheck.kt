@@ -35,6 +35,7 @@ class SelfCheck(private val context: Context) {
         checks += "clock app for timers: ${yesNo(canHandle(Intent(AlarmClock.ACTION_SET_TIMER)))}"
         checks += "calendar app: ${yesNo(canHandle(Intent(Intent.ACTION_INSERT)
             .setData(CalendarContract.Events.CONTENT_URI)))}"
+        checks += if (canReadCalendar()) "calendar readable" else "calendar not readable"
 
         val apps = launcherCount()
         checks += if (apps == 0) {
@@ -78,6 +79,13 @@ class SelfCheck(private val context: Context) {
             .size
     } catch (e: Exception) {
         0
+    }
+
+    private fun canReadCalendar(): Boolean = try {
+        context.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) ==
+            PackageManager.PERMISSION_GRANTED
+    } catch (e: Exception) {
+        false
     }
 
     private fun notificationsOn(): Boolean {

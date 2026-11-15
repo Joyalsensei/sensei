@@ -6,8 +6,14 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
 
-/** One fact waiting to be pushed to the PC, with the outbox row that carries it. */
-data class PendingPush(val outboxId: Long, val text: String, val createdAt: Long)
+/** One write waiting to be pushed to the PC, with the outbox row that carries it. */
+data class PendingPush(
+    val outboxId: Long,
+    val text: String,
+    val createdAt: Long,
+    /** "memory" or "note" — the PC stores them differently, so it must know. */
+    val kind: String = "memory",
+)
 
 /** A note the user dictated, with when it was said. */
 data class Note(val text: String, val createdAt: Long)
@@ -75,11 +81,24 @@ class MemoryStore(context: Context) :
      */
     fun saveNote(text: String): Note {
         val now = System.currentTimeMillis()
-        writableDatabase.insert(
+        val db = writableDatabase
+        db.insert(
             "notes",
             null,
             ContentValues().apply {
                 put("text", text)
+                put("created_at", now)
+            },
+        )
+        // Notes go to the laptop through the same outbox facts use: the PC's
+        // read_notes reads the files this becomes, so a note said to the phone
+        // turns up when the laptop is asked instead.
+        db.insert(
+            "outbox",
+            null,
+            ContentValues().apply {
+                put("kind", "note")
+                put("payload", JSONObject().put("text", text).put("created_at", now).toString())
                 put("created_at", now)
             },
         )
@@ -174,7 +193,7 @@ class MemoryStore(context: Context) :
     fun pendingPushes(limit: Int = 200): List<PendingPush> {
         val out = mutableListOf<PendingPush>()
         readableDatabase.rawQuery(
-            "SELECT id, payload, created_at FROM outbox ORDER BY id LIMIT ?",
+            "SELECT id, payload, created_at, kind FROM outbox ORDER BY id LIMIT ?",
             arrayOf(limit.toString()),
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -185,7 +204,12 @@ class MemoryStore(context: Context) :
                     ""
                 }
                 if (text.isNotBlank()) {
-                    out += PendingPush(cursor.getLong(0), text, cursor.getLong(2))
+                    out += PendingPush(
+                        outboxId = cursor.getLong(0),
+                        text = text,
+                        createdAt = cursor.getLong(2),
+                        kind = cursor.getString(3) ?: "memory",
+                    )
                 }
             }
         }
@@ -204,10 +228,12 @@ class MemoryStore(context: Context) :
         try {
             for (push in pushes) {
                 db.delete("outbox", "id = ?", arrayOf(push.outboxId.toString()))
-                db.execSQL(
-                    "UPDATE memories SET synced = 1 WHERE text = ?",
-                    arrayOf(push.text),
-                )
+                if (push.kind == "memory") {
+                    db.execSQL(
+                        "UPDATE memories SET synced = 1 WHERE text = ?",
+                        arrayOf(push.text),
+                    )
+                }
             }
             db.setTransactionSuccessful()
         } finally {

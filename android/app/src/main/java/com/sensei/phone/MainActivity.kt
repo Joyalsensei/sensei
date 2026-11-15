@@ -121,7 +121,11 @@ class MainActivity : AppCompatActivity() {
         ) {
             wanted += Manifest.permission.POST_NOTIFICATIONS
         }
-        for (permission in listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)) {
+        for (permission in listOf(
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_CALENDAR,
+        )) {
             if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) wanted += permission
         }
         if (wanted.isEmpty()) return

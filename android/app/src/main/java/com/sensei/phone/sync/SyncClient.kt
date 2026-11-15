@@ -43,7 +43,10 @@ class SyncClient {
             payload.put(
                 JSONObject()
                     .put("text", push.text)
-                    .put("created_at", push.createdAt),
+                    .put("created_at", push.createdAt)
+                    // A laptop that predates this treats everything as a fact,
+                    // which is why the field is additive rather than a new shape.
+                    .put("kind", push.kind),
             )
         }
         val body = JSONObject().put("pushes", payload).toString()

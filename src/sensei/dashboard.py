@@ -429,6 +429,14 @@ async def api_command(request: Request) -> dict[str, Any]:
 # The fact store is a normal read-write connection here (unlike the read-only
 # HUD views above), because this is the one place sync is allowed to write.
 
+def _as_int(value: Any) -> int:
+    """A number the phone may have sent as a string; 0 when it isn't one."""
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
 _ENV_LOADED = False
 
 
@@ -574,18 +582,33 @@ async def phone_sync(request: Request) -> dict[str, Any]:
 
     accepted: list[str] = []
     rejected: list[str] = []
+    notes_saved = 0
     for item in pushes[:_PHONE_MAX_PUSHES]:
         if isinstance(item, str):
-            text = item.strip()
+            text, kind, created_ms = item.strip(), "memory", 0
         elif isinstance(item, dict):
             text = str(item.get("text") or "").strip()
+            # Older phones never send a kind; everything they had was a fact.
+            kind = str(item.get("kind") or "memory").strip().lower()
+            created_ms = _as_int(item.get("created_at"))
         else:
-            text = ""
+            text, kind, created_ms = "", "memory", 0
         if not text:
             continue
         try:
-            add_fact(text, trust="explicit")
-            accepted.append(text)
+            if kind == "note":
+                # A note is a file, exactly like one saved on the laptop, so
+                # read_notes lists both without knowing where they came from.
+                from sensei.tools.productivity import save_note
+
+                when = None
+                if created_ms > 0:
+                    when = datetime.fromtimestamp(created_ms / 1000)
+                save_note(text, when=when)
+                notes_saved += 1
+            else:
+                add_fact(text, trust="explicit")
+                accepted.append(text)
         except Exception:
             logger.warning("Phone sync: couldn't merge %r", text[:80], exc_info=True)
             rejected.append(text)
@@ -603,6 +626,7 @@ async def phone_sync(request: Request) -> dict[str, Any]:
     return {
         "ok": True,
         "npushed": len(accepted),
+        "nnotes": notes_saved,
         "rejected": rejected,
         "facts": facts,
     }

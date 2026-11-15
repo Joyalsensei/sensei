@@ -15,6 +15,10 @@
          second tap. Denied, she still hands the dialer the number. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
+    <!-- Reading what's already scheduled. Adding an event needs no permission
+         (it is the calendar app's own insert screen), but answering "what's on
+         today" does. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
 
     <!-- Android 11+ package visibility: needed to find the speech recognizer,
          and to see the launcher apps so "open YouTube" can resolve a package. -->
