@@ -145,7 +145,12 @@ class PhoneBrain(
             say you couldn't find it.
 
             "What's on today" means read_calendar, not a guess. "What did I ask you to remind me
-            about" means list_reminders. When they want a reminder gone, use cancel_reminder.
+            about" means list_reminders.
+            When they want a reminder gone, use cancel_reminder.
+
+            "Morning briefing", "brief me" or "how does my day look" means morning_briefing.
+            Deliver it as three or four spoken sentences — the day first, then the weather, then
+            anything still pending — the way a person would tell you their plan, never a read-out.
         """.trimIndent()
     }
 }

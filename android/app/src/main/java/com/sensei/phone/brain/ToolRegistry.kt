@@ -322,6 +322,23 @@ class ToolRegistry(
             info.weather(args.optString("place"))
         },
         Tool(
+            name = "morning_briefing",
+            description = "One combined briefing for the start of the day: the weather here, " +
+                "what's on the calendar today, and reminders still waiting. Use for \"morning " +
+                "briefing\", \"brief me\", \"how does my day look\", \"catch me up\".",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(),
+        ) {
+            withContext(Dispatchers.IO) {
+                // Each piece is allowed to fail on its own: no signal should not
+                // cost the user the part of the briefing that works offline.
+                "Facts for the briefing — say these the way a person would, not as a list:\n" +
+                    "Weather: ${info.weather("")}\n" +
+                    "Calendar today: ${agenda.whatsOn("today")}\n" +
+                    "Reminders: ${scheduler.listReminders()}"
+            }
+        },
+        Tool(
             name = "get_directions",
             description = "Start navigation on the phone to a place. Use for \"take me home\", " +
                 "\"directions to the airport\".",
