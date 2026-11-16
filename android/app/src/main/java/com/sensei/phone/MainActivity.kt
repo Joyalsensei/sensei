@@ -161,7 +161,9 @@ class MainActivity : AppCompatActivity() {
         // own voices stay listed below it so there is always an offline answer.
         val cloudVoices = GeminiTts.VOICES
         val localVoices = voice.voices()
+        val engineItem = "Speech engine… (now: ${voice.engineName()})"
         val labels = cloudVoices.map { "$it · Gemini (needs data)" } +
+            listOf(engineItem) +
             localVoices.map { item ->
                 val quality = if (item.quality >= android.speech.tts.Voice.QUALITY_HIGH) " · high" else ""
                 val offline = if (item.isNetworkConnectionRequired) " · needs data" else ""
@@ -171,32 +173,72 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Voice · v${versionLabel()}")
             .setItems(labels.toTypedArray()) { _, index ->
-                if (index < cloudVoices.size) {
-                    prefs.edit()
-                        .putString(PhoneVoice.KEY_ENGINE, PhoneVoice.ENGINE_AUTO)
-                        .putString(PhoneVoice.KEY_GEMINI_VOICE, cloudVoices[index])
-                        .apply()
-                    appendLine(
-                        "SENSEI",
-                        if (apiKey().isEmpty()) {
-                            "That's a Gemini voice — paste a Gemini key and I'll switch to it."
-                        } else {
-                            "Voice set to ${cloudVoices[index]} (Gemini)."
-                        },
-                    )
-                } else {
-                    if (localVoices.isEmpty()) return@setItems
-                    val chosen = localVoices[index - cloudVoices.size]
-                    prefs.edit()
-                        .putString(PhoneVoice.KEY_ENGINE, PhoneVoice.ENGINE_ANDROID)
-                        .putString(PhoneVoice.KEY_VOICE, chosen.name)
-                        .apply()
-                    appendLine("SENSEI", "Voice set to the phone's ${chosen.name}.")
+                when {
+                    index < cloudVoices.size -> {
+                        prefs.edit()
+                            .putString(PhoneVoice.KEY_ENGINE, PhoneVoice.ENGINE_AUTO)
+                            .putString(PhoneVoice.KEY_GEMINI_VOICE, cloudVoices[index])
+                            .apply()
+                        appendLine(
+                            "SENSEI",
+                            if (apiKey().isEmpty()) {
+                                "That's a Gemini voice — paste a Gemini key and I'll switch to it."
+                            } else {
+                                "Voice set to ${cloudVoices[index]} (Gemini)."
+                            },
+                        )
+                    }
+                    // An offline engine (say, one running Kokoro) shows up here
+                    // once its app is installed; picking it keeps every reply on
+                    // the phone, with no key and no network.
+                    index == cloudVoices.size -> {
+                        showEngineDialog()
+                        return@setItems
+                    }
+                    else -> {
+                        val chosen = localVoices[index - cloudVoices.size - 1]
+                        prefs.edit()
+                            .putString(PhoneVoice.KEY_ENGINE, PhoneVoice.ENGINE_ANDROID)
+                            .putString(PhoneVoice.KEY_VOICE, chosen.name)
+                            .apply()
+                        appendLine("SENSEI", "Voice set to the phone's ${chosen.name}.")
+                    }
                 }
                 voice.reload()
                 voice.speak("This is how I sound, boss.")
             }
             .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /**
+     * Which installed engine she talks through.
+     *
+     * Installed TTS apps register themselves as engines, which is how a neural
+     * voice (Kokoro/Piper via sherpa-onnx) becomes her voice without bundling a
+     * 120 MB model in this APK.
+     */
+    private fun showEngineDialog() {
+        val engines = voice.engines()
+        if (engines.isEmpty()) {
+            toast("The speech engine is still starting — try again in a second.")
+            return
+        }
+        val labels = engines.map { "${it.label} · ${it.name}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Speech engine")
+            .setItems(labels) { _, index ->
+                val chosen = engines[index]
+                voice.setEngine(chosen.name)
+                appendLine(
+                    "SENSEI",
+                    "Engine set to ${chosen.label}. Tap Voice again to pick one of its voices.",
+                )
+            }
+            .setNeutralButton("System default") { _, _ ->
+                voice.setEngine(null)
+                appendLine("SENSEI", "Back to the phone's default speech engine.")
+            }
             .show()
     }
 

@@ -48,7 +48,7 @@ class PhoneVoice(private val context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val ready = CompletableDeferred<Unit>()
+    private var ready = CompletableDeferred<Unit>()
     private val stopped = AtomicBoolean(false)
 
     private var tts: TextToSpeech? = null
@@ -63,44 +63,73 @@ class PhoneVoice(private val context: Context) {
     private var speechDone: CompletableDeferred<Unit>? = null
     private var lastUtteranceId: String? = null
 
+    /** Offline engines register here, so this can be an installed neural voice. */
+    private var enginePackage: String? = prefs.getString(KEY_ENGINE_PACKAGE, null)
+
     init {
         createTts()
     }
 
+    /** Rebuilt when the user switches speech engine in the picker. */
     private fun createTts() {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-            if (!ttsReady) {
-                ready.complete(Unit)
-                return@TextToSpeech
-            }
-            // Setting the language resets the voice, so the chosen one is
-            // applied after it.
-            tts?.language = Locale.getDefault()
-            applyVoice(preferredVoice)
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    onSpeakingChanged?.invoke(true)
-                }
-
-                override fun onDone(utteranceId: String?) {
-                    // One notification per sentence; only the last one ends her
-                    // turn, or the status flickers back to "Ready" mid-answer.
-                    if (utteranceId != null && utteranceId == lastUtteranceId) {
-                        onSpeakingChanged?.invoke(false)
-                        speechDone?.complete(Unit)
-                    }
-                }
-
-                override fun onError(utteranceId: String?) {
-                    if (utteranceId != null && utteranceId == lastUtteranceId) {
-                        onSpeakingChanged?.invoke(false)
-                        speechDone?.complete(Unit)
-                    }
-                }
-            })
-            ready.complete(Unit)
+        runCatching { tts?.shutdown() }
+        ttsReady = false
+        ready = CompletableDeferred()
+        val listener = TextToSpeech.OnInitListener { status -> onInit(status) }
+        tts = if (enginePackage.isNullOrBlank()) {
+            TextToSpeech(context.applicationContext, listener)
+        } else {
+            // A named engine is how an offline one (sherpa-onnx / Kokoro)
+            // becomes her voice without shipping a model in this APK.
+            TextToSpeech(context.applicationContext, listener, enginePackage)
         }
+    }
+
+    private fun onInit(status: Int) {
+        ttsReady = status == TextToSpeech.SUCCESS
+        if (!ttsReady) {
+            ready.complete(Unit)
+            return
+        }
+        // Setting the language resets the voice, so the chosen one is applied
+        // after it.
+        tts?.language = Locale.getDefault()
+        applyVoice(preferredVoice)
+        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {
+                onSpeakingChanged?.invoke(true)
+            }
+
+            override fun onDone(utteranceId: String?) {
+                // One notification per sentence; only the last one ends her
+                // turn, or the status flickers back to "Ready" mid-answer.
+                if (utteranceId != null && utteranceId == lastUtteranceId) {
+                    onSpeakingChanged?.invoke(false)
+                    speechDone?.complete(Unit)
+                }
+            }
+
+            override fun onError(utteranceId: String?) {
+                if (utteranceId != null && utteranceId == lastUtteranceId) {
+                    onSpeakingChanged?.invoke(false)
+                    speechDone?.complete(Unit)
+                }
+            }
+        })
+        ready.complete(Unit)
+    }
+
+    /** Every speech engine installed on the phone, system one included. */
+    fun engines(): List<TextToSpeech.EngineInfo> =
+        runCatching { tts?.engines.orEmpty() }.getOrDefault(emptyList())
+
+    fun engineName(): String = enginePackage?.takeIf { it.isNotBlank() } ?: "system default"
+
+    /** Switch engine; null goes back to whatever Android has as default. */
+    fun setEngine(name: String?) {
+        enginePackage = name?.takeIf { it.isNotBlank() }
+        prefs.edit().putString(KEY_ENGINE_PACKAGE, enginePackage).apply()
+        createTts()
     }
 
     fun startListening() {
@@ -377,6 +406,7 @@ class PhoneVoice(private val context: Context) {
         const val KEY_ENGINE = "tts_engine"
         const val KEY_GEMINI_VOICE = "tts_gemini_voice"
         const val KEY_STYLE = "tts_style"
+        const val KEY_ENGINE_PACKAGE = "tts_engine_package"
 
         const val ENGINE_AUTO = "auto"
         const val ENGINE_ANDROID = "android"
