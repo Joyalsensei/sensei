@@ -24,6 +24,9 @@
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <!-- Android clears every alarm on reboot, so reminders have to be re-armed. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The morning briefing speaks while the phone is asleep on a charger;
+         without a wakelock Doze can freeze the process mid-briefing. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Android 11+ package visibility: needed to find the speech recognizer,
          and to see the launcher apps so "open YouTube" can resolve a package. -->
@@ -72,6 +75,11 @@
         <!-- Fires a due reminder even if the app isn't open. -->
         <receiver
             android:name=".control.ReminderReceiver"
+            android:exported="false" />
+
+        <!-- Speaks the morning briefing at the time the user chose. -->
+        <receiver
+            android:name=".control.BriefingReceiver"
             android:exported="false" />
 
         <!-- Alarms don't survive a reboot or an app update; this puts the

@@ -30,6 +30,7 @@ import com.sensei.phone.control.Search
 import com.sensei.phone.sync.RelayClient
 import com.sensei.phone.sync.SyncClient
 import com.sensei.phone.sync.SyncException
+import com.sensei.phone.voice.GeminiTts
 import com.sensei.phone.voice.PhoneVoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -156,24 +157,43 @@ class MainActivity : AppCompatActivity() {
      * and the chosen one is remembered across launches.
      */
     private fun showVoiceDialog() {
-        val voices = voice.voices()
-        if (voices.isEmpty()) {
-            toast("The speech engine is still starting — try again in a second.")
-            return
-        }
-        val labels = voices.map { item ->
-            val quality = if (item.quality >= android.speech.tts.Voice.QUALITY_HIGH) " · high" else ""
-            val offline = if (item.isNetworkConnectionRequired) " · needs data" else ""
-            "${item.name}$quality$offline"
-        }.toTypedArray()
+        // Gemini first: it is the one that acts rather than reads. The phone's
+        // own voices stay listed below it so there is always an offline answer.
+        val cloudVoices = GeminiTts.VOICES
+        val localVoices = voice.voices()
+        val labels = cloudVoices.map { "$it · Gemini (needs data)" } +
+            localVoices.map { item ->
+                val quality = if (item.quality >= android.speech.tts.Voice.QUALITY_HIGH) " · high" else ""
+                val offline = if (item.isNetworkConnectionRequired) " · needs data" else ""
+                "${item.name} · this phone$quality$offline"
+            }
 
         AlertDialog.Builder(this)
-            .setTitle("Voice")
-            .setItems(labels) { _, index ->
-                val chosen = voices[index]
-                prefs.edit().putString(KEY_VOICE, chosen.name).apply()
-                voice.setPreferredVoice(chosen.name)
-                appendLine("SENSEI", "Voice set to ${chosen.name}.")
+            .setTitle("Voice · v${versionLabel()}")
+            .setItems(labels.toTypedArray()) { _, index ->
+                if (index < cloudVoices.size) {
+                    prefs.edit()
+                        .putString(PhoneVoice.KEY_ENGINE, PhoneVoice.ENGINE_AUTO)
+                        .putString(PhoneVoice.KEY_GEMINI_VOICE, cloudVoices[index])
+                        .apply()
+                    appendLine(
+                        "SENSEI",
+                        if (apiKey().isEmpty()) {
+                            "That's a Gemini voice — paste a Gemini key and I'll switch to it."
+                        } else {
+                            "Voice set to ${cloudVoices[index]} (Gemini)."
+                        },
+                    )
+                } else {
+                    if (localVoices.isEmpty()) return@setItems
+                    val chosen = localVoices[index - cloudVoices.size]
+                    prefs.edit()
+                        .putString(PhoneVoice.KEY_ENGINE, PhoneVoice.ENGINE_ANDROID)
+                        .putString(PhoneVoice.KEY_VOICE, chosen.name)
+                        .apply()
+                    appendLine("SENSEI", "Voice set to the phone's ${chosen.name}.")
+                }
+                voice.reload()
                 voice.speak("This is how I sound, boss.")
             }
             .setNegativeButton("Cancel", null)
@@ -513,8 +533,9 @@ class MainActivity : AppCompatActivity() {
                 "Groq is used first — free tier, about 1,000 requests a day per model " +
                     "and much faster replies. Gemini is the fallback for when Groq is " +
                     "out. Either key alone is enough. The Exa key is what lets her " +
-                    "actually search the web instead of guessing. All three stay on " +
-                    "this phone.",
+                    "actually search the web instead of guessing. The Gemini key also " +
+                    "gives her the better voice — tap Voice to pick one. All three stay " +
+                    "on this phone.",
             )
             .setView(layout)
             .setPositiveButton("Save") { _, _ ->

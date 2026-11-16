@@ -2,18 +2,38 @@ package com.sensei.phone.voice
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Android's own STT and TTS (Design B: speech never leaves the phone).
+ * SENSEI's voice: Gemini TTS with the phone's own engine as the fallback.
  *
- * Callbacks are invoked on the main thread; the owner updates the UI directly.
+ * Speaking is deliberately not one `speak()` call any more. A reply is split
+ * into sentences ([SpeechPlan]); the cloud voice performs the whole turn from a
+ * style instruction, and when there is no key or no connection the phone's
+ * engine still gets one utterance per sentence, with real silence between them
+ * and a slightly different pace for questions and short lines. One block of
+ * text into one utterance is exactly what sounded robotic before.
+ *
+ * The chosen voice lives in SharedPreferences rather than being passed in, so a
+ * reminder or a morning briefing firing from a receiver — with no activity
+ * anywhere — sounds like the same person.
  */
 class PhoneVoice(private val context: Context) {
 
@@ -26,37 +46,60 @@ class PhoneVoice(private val context: Context) {
     var isListening = false
         private set
 
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val ready = CompletableDeferred<Unit>()
+    private val stopped = AtomicBoolean(false)
+
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var recognizer: SpeechRecognizer? = null
+    private var gemini: GeminiTts? = null
 
     /** Chosen engine voice, by name; null means "pick the best one". */
-    private var preferredVoice: String? = null
+    private var preferredVoice: String? = prefs.getString(KEY_VOICE, null)
+
+    private var speechJob: Job? = null
+    private var speechDone: CompletableDeferred<Unit>? = null
+    private var lastUtteranceId: String? = null
 
     init {
+        createTts()
+    }
+
+    private fun createTts() {
         tts = TextToSpeech(context.applicationContext) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
-            if (ttsReady) {
-                // Order matters: setting the language resets the voice, so the
-                // chosen one is applied after it.
-                tts?.language = Locale.getDefault()
-                applyVoice(preferredVoice)
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        onSpeakingChanged?.invoke(true)
-                    }
-
-                    override fun onDone(utteranceId: String?) {
-                        onSpeakingChanged?.invoke(false)
-                    }
-
-                    // This is the abstract member; the two-arg overload added in
-                    // API 21 delegates here by default.
-                    override fun onError(utteranceId: String?) {
-                        onSpeakingChanged?.invoke(false)
-                    }
-                })
+            if (!ttsReady) {
+                ready.complete(Unit)
+                return@TextToSpeech
             }
+            // Setting the language resets the voice, so the chosen one is
+            // applied after it.
+            tts?.language = Locale.getDefault()
+            applyVoice(preferredVoice)
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    onSpeakingChanged?.invoke(true)
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    // One notification per sentence; only the last one ends her
+                    // turn, or the status flickers back to "Ready" mid-answer.
+                    if (utteranceId != null && utteranceId == lastUtteranceId) {
+                        onSpeakingChanged?.invoke(false)
+                        speechDone?.complete(Unit)
+                    }
+                }
+
+                override fun onError(utteranceId: String?) {
+                    if (utteranceId != null && utteranceId == lastUtteranceId) {
+                        onSpeakingChanged?.invoke(false)
+                        speechDone?.complete(Unit)
+                    }
+                }
+            })
+            ready.complete(Unit)
         }
     }
 
@@ -93,13 +136,12 @@ class PhoneVoice(private val context: Context) {
     }
 
     /**
-     * Voices this phone can speak with, best first.
+     * The voices this phone can speak with, best first.
      *
      * The engine's default is often the compact voice, which is exactly why it
-     * sounds robotic; the higher-quality ones are usually installed already and
-     * never get used. Network voices are kept, since they are the best sounding
-     * on most phones, but local ones are ranked above them at equal quality so
-     * she still talks with no data.
+     * sounds robotic; the neural ones are usually already installed and never
+     * used. Local voices are ranked above network ones at equal quality, since
+     * the phone's own voice is the offline fallback and has to work offline.
      */
     fun voices(): List<Voice> {
         val engine = tts ?: return emptyList()
@@ -122,6 +164,12 @@ class PhoneVoice(private val context: Context) {
         applyVoice(name)
     }
 
+    /** Re-read the choice after the picker changed a preference. */
+    fun reload() {
+        preferredVoice = prefs.getString(KEY_VOICE, null)
+        applyVoice(preferredVoice)
+    }
+
     private fun applyVoice(name: String?) {
         val engine = tts ?: return
         if (!ttsReady) return
@@ -136,27 +184,127 @@ class PhoneVoice(private val context: Context) {
     private fun score(voice: Voice, wanted: Locale): Int {
         var score = 0
         if (voice.quality >= Voice.QUALITY_HIGH) score += 4
-        if (voice.locale.country == wanted.country) score += 2
-        if (!voice.isNetworkConnectionRequired) score += 1
+        if (!voice.isNetworkConnectionRequired) score += 2
+        if (voice.locale.country == wanted.country) score += 1
         return score
     }
 
+    /** Fire and forget: used by a turn, where nothing waits on the audio. */
     fun speak(text: String) {
-        val engine = tts
-        if (engine == null || !ttsReady) {
-            onSpeakingChanged?.invoke(false)
-            return
+        start(text)
+    }
+
+    /** Used by reminders and the morning briefing, which outlive the caller. */
+    suspend fun speakToEnd(text: String) {
+        start(text)?.join()
+    }
+
+    fun stop() {
+        stopped.set(true)
+        tts?.stop()
+        gemini?.stopPlayback()
+        speechJob?.cancel()
+        speechJob = null
+        speechDone?.complete(Unit)
+        onSpeakingChanged?.invoke(false)
+    }
+
+    private fun start(text: String): Job? {
+        val clean = SpeechPlan.clean(text)
+        if (clean.isEmpty()) return null
+        stop()
+        stopped.set(false)
+        val done = CompletableDeferred<Unit>()
+        speechDone = done
+        val job = scope.launch {
+            try {
+                deliver(clean, done)
+            } finally {
+                if (!done.isCompleted) done.complete(Unit)
+                onSpeakingChanged?.invoke(false)
+            }
         }
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sensei")
+        speechJob = job
+        return job
+    }
+
+    private suspend fun deliver(text: String, done: CompletableDeferred<Unit>) {
+        onSpeakingChanged?.invoke(true)
+        if (speakWithGemini(text)) return
+        speakWithAndroid(text, done)
+    }
+
+    /**
+     * True when the cloud voice actually played something. Any failure — no
+     * key, no signal, an empty quota, a model that didn't answer — returns
+     * false so the phone's own voice takes over instead of going silent.
+     */
+    private suspend fun speakWithGemini(text: String): Boolean {
+        val key = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
+        val mode = prefs.getString(KEY_ENGINE, ENGINE_AUTO).orEmpty()
+        if (key.isEmpty() || mode == ENGINE_ANDROID || !online()) return false
+
+        val client = GeminiTts(key)
+        gemini = client
+        val style = prefs.getString(KEY_STYLE, GeminiTts.DEFAULT_STYLE).orEmpty()
+            .ifBlank { GeminiTts.DEFAULT_STYLE }
+        val voice = prefs.getString(KEY_GEMINI_VOICE, GeminiTts.DEFAULT_VOICE).orEmpty()
+            .ifBlank { GeminiTts.DEFAULT_VOICE }
+        val audio = client.synthesize(SpeechPlan.script(text), style, voice) ?: return false
+        if (stopped.get()) return true
+        client.play(audio, stopped)
+        return true
+    }
+
+    private suspend fun speakWithAndroid(text: String, done: CompletableDeferred<Unit>) {
+        if (!ttsReady) {
+            // A receiver can create this a moment before the engine answers;
+            // speaking into an uninitialised engine is silence with no error.
+            withTimeoutOrNull(ENGINE_WAIT_MS) { ready.await() }
+        }
+        val engine = tts
+        if (engine == null || !ttsReady) return
+
+        val lines = SpeechPlan.lines(text)
+        if (lines.isEmpty()) return
+        for ((index, line) in lines.withIndex()) {
+            val id = "sensei-$index-${System.nanoTime()}"
+            if (index > 0 && line.pauseBeforeMs > 0) {
+                engine.playSilentUtterance(
+                    line.pauseBeforeMs.toLong(),
+                    TextToSpeech.QUEUE_ADD,
+                    "pause-$id",
+                )
+            }
+            val params = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_RATE, line.rate)
+                putFloat(TextToSpeech.Engine.KEY_PARAM_PITCH, line.pitch)
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            }
+            lastUtteranceId = id
+            val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            engine.speak(line.text, mode, params, id)
+        }
+        // A broken engine never calls onDone; don't hold the caller forever.
+        withTimeoutOrNull(SPEECH_TIMEOUT_MS) { done.await() }
+    }
+
+    private fun online(): Boolean = try {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val caps = manager?.activeNetwork?.let { manager.getNetworkCapabilities(it) }
+        caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    } catch (e: Exception) {
+        false
     }
 
     fun shutdown() {
         isListening = false
         recognizer?.destroy()
         recognizer = null
-        tts?.stop()
+        stop()
         tts?.shutdown()
         tts = null
+        ttsReady = false
     }
 
     private val listener = object : RecognitionListener {
@@ -209,5 +357,20 @@ class PhoneVoice(private val context: Context) {
         SpeechRecognizer.ERROR_SERVER -> "The speech service had an error."
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "I didn't hear anything."
         else -> "Speech recognition failed ($error)."
+    }
+
+    companion object {
+        const val PREFS = "sensei"
+        const val KEY_API_KEY = "gemini_api_key"
+        const val KEY_VOICE = "tts_voice"
+        const val KEY_ENGINE = "tts_engine"
+        const val KEY_GEMINI_VOICE = "tts_gemini_voice"
+        const val KEY_STYLE = "tts_style"
+
+        const val ENGINE_AUTO = "auto"
+        const val ENGINE_ANDROID = "android"
+
+        private const val ENGINE_WAIT_MS = 6_000L
+        private const val SPEECH_TIMEOUT_MS = 180_000L
     }
 }

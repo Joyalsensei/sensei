@@ -3,6 +3,7 @@ package com.sensei.phone.brain
 import android.content.Context
 import android.content.Intent
 import com.sensei.phone.control.Agenda
+import com.sensei.phone.control.Briefing
 import com.sensei.phone.control.Info
 import com.sensei.phone.control.PhoneControls
 import com.sensei.phone.control.Scheduler
@@ -310,6 +311,14 @@ class ToolRegistry(
             withContext(Dispatchers.IO) { search.search(args.optString("query")) }
         },
         Tool(
+            name = "stop_morning_briefing",
+            description = "Switch off the automatic morning briefing.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(),
+        ) {
+            withContext(Dispatchers.IO) { Briefing.cancel(context) }
+        },
+        Tool(
             name = "weather",
             description = "Current weather and today's forecast. Leave place empty to use where " +
                 "the phone is; give a city for anywhere else.",
@@ -333,10 +342,20 @@ class ToolRegistry(
                 // Each piece is allowed to fail on its own: no signal should not
                 // cost the user the part of the briefing that works offline.
                 "Facts for the briefing — say these the way a person would, not as a list:\n" +
-                    "Weather: ${info.weather("")}\n" +
-                    "Calendar today: ${agenda.whatsOn("today")}\n" +
-                    "Reminders: ${scheduler.listReminders()}"
+                    Briefing(context, memory).facts()
             }
+        },
+        Tool(
+            name = "set_morning_briefing",
+            description = "Speak the morning briefing automatically at a time the user chooses, " +
+                "every day. Pass a clock time like 7:30 am, or off to stop it. Use for \"brief me " +
+                "every morning at seven\", \"stop the morning briefing\".",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "time" to "Clock time, e.g. 7:30 am — or off to cancel it.",
+            ),
+        ) { args ->
+            withContext(Dispatchers.IO) { Briefing.set(context, args.optString("time")) }
         },
         Tool(
             name = "get_directions",
