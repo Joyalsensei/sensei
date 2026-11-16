@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -17,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -252,7 +252,9 @@ class PhoneVoice(private val context: Context) {
             .ifBlank { GeminiTts.DEFAULT_VOICE }
         val audio = client.synthesize(SpeechPlan.script(text), style, voice) ?: return false
         if (stopped.get()) return true
-        client.play(audio, stopped)
+        // Blocking playback: it belongs off the main thread, or a long reply
+        // freezes the screen while she talks.
+        withContext(Dispatchers.IO) { client.play(audio, stopped) }
         return true
     }
 
@@ -268,25 +270,34 @@ class PhoneVoice(private val context: Context) {
         val lines = SpeechPlan.lines(text)
         if (lines.isEmpty()) return
         for ((index, line) in lines.withIndex()) {
-            val id = "sensei-$index-${System.nanoTime()}"
+            if (stopped.get()) return
             if (index > 0 && line.pauseBeforeMs > 0) {
+                val pauseId = "pause-$index-${System.nanoTime()}"
+                val paused = CompletableDeferred<Unit>()
+                speechDone = paused
+                lastUtteranceId = pauseId
                 engine.playSilentUtterance(
                     line.pauseBeforeMs.toLong(),
-                    TextToSpeech.QUEUE_ADD,
-                    "pause-$id",
+                    TextToSpeech.QUEUE_FLUSH,
+                    pauseId,
                 )
+                withTimeoutOrNull(line.pauseBeforeMs + 1_500L) { paused.await() }
             }
-            val params = Bundle().apply {
-                putFloat(TextToSpeech.Engine.KEY_PARAM_RATE, line.rate)
-                putFloat(TextToSpeech.Engine.KEY_PARAM_PITCH, line.pitch)
-                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
-            }
+            // Rate and pitch are engine state rather than per-utterance
+            // parameters (Android has no KEY_PARAM_RATE), so each sentence is
+            // spoken and waited for — otherwise the last value set applies to
+            // every queued line and the pacing is flat again.
+            engine.setSpeechRate(line.rate)
+            engine.setPitch(line.pitch)
+            val id = "sensei-$index-${System.nanoTime()}"
+            val spoken = CompletableDeferred<Unit>()
+            speechDone = spoken
             lastUtteranceId = id
-            val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            engine.speak(line.text, mode, params, id)
+            engine.speak(line.text, TextToSpeech.QUEUE_FLUSH, null, id)
+            // A broken engine never calls onDone; don't hang the caller.
+            withTimeoutOrNull(SPEECH_LINE_TIMEOUT_MS) { spoken.await() }
         }
-        // A broken engine never calls onDone; don't hold the caller forever.
-        withTimeoutOrNull(SPEECH_TIMEOUT_MS) { done.await() }
+        done.complete(Unit)
     }
 
     private fun online(): Boolean = try {
@@ -371,6 +382,6 @@ class PhoneVoice(private val context: Context) {
         const val ENGINE_ANDROID = "android"
 
         private const val ENGINE_WAIT_MS = 6_000L
-        private const val SPEECH_TIMEOUT_MS = 180_000L
+        private const val SPEECH_LINE_TIMEOUT_MS = 120_000L
     }
 }

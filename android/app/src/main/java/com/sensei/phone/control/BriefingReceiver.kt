@@ -62,7 +62,7 @@ class BriefingReceiver : BroadcastReceiver() {
                 voice.shutdown()
                 memory.close()
                 try {
-                    if (wake?.isHeld == true) wake.release()
+                    wake?.let { if (it.isHeld) it.release() }
                 } catch (e: Exception) {
                     // Already released.
                 }
