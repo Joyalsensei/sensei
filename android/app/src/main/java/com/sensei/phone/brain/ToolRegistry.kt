@@ -6,6 +6,7 @@ import com.sensei.phone.control.Agenda
 import com.sensei.phone.control.Info
 import com.sensei.phone.control.PhoneControls
 import com.sensei.phone.control.Scheduler
+import com.sensei.phone.control.Search
 import com.sensei.phone.control.SelfCheck
 import com.sensei.phone.memory.MemoryStore
 import com.sensei.phone.sync.RelayClient
@@ -43,10 +44,12 @@ class ToolRegistry(
      *  the PC can do and its tools simply don't exist. */
     private val relay: RelayClient? = null,
     private val controls: PhoneControls = PhoneControls(context),
-    private val scheduler: Scheduler = Scheduler(context),
+    private val scheduler: Scheduler = Scheduler(context, memory),
     private val info: Info = Info(context),
     private val selfCheck: SelfCheck = SelfCheck(context),
     private val agenda: Agenda = Agenda(context),
+    /** The key is read per search, so pasting one in works without a restart. */
+    private val search: Search = Search { "" },
 ) {
 
     private val tools = listOf(
@@ -178,11 +181,11 @@ class ToolRegistry(
         Tool(
             name = "read_calendar",
             description = "Say what is already on the phone's calendar. Use for \"what's on " +
-                "today\", \"anything tomorrow\", \"what does my week look like\". This reads " +
-                "the calendar; add_calendar_event writes to it.",
+                "today\", \"anything tomorrow\", \"what am I doing on Monday\", \"what does " +
+                "my week look like\". This reads the calendar; add_calendar_event writes to it.",
             scope = ToolScope.BOTH,
             parameters = objectSchema(
-                "range" to "One of: today, tomorrow, week. Defaults to today.",
+                "range" to "One of: today, tomorrow, week, or a weekday name like Monday.",
                 optional = setOf("range"),
             ),
         ) { args ->
@@ -252,6 +255,27 @@ class ToolRegistry(
             }
         },
         Tool(
+            name = "list_reminders",
+            description = "List the reminders still waiting, soonest first. Use for \"what did " +
+                "I ask you to remind me about\", \"what's coming up\".",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(),
+        ) {
+            withContext(Dispatchers.IO) { scheduler.listReminders() }
+        },
+        Tool(
+            name = "cancel_reminder",
+            description = "Cancel a reminder. Pass what it was about, or all to clear every " +
+                "one. Use for \"cancel the milk reminder\", \"forget my reminders\".",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "text" to "Words from the reminder, or all.",
+                optional = setOf("text"),
+            ),
+        ) { args ->
+            withContext(Dispatchers.IO) { scheduler.cancelReminder(args.optString("text")) }
+        },
+        Tool(
             name = "add_calendar_event",
             description = "Put an event in the phone's calendar. Use for \"add lunch with Ali on " +
                 "Friday at 1pm\" or \"put a dentist appointment tomorrow at 4pm\". Times need " +
@@ -271,6 +295,19 @@ class ToolRegistry(
                     args.optString("duration"),
                 )
             }
+        },
+        Tool(
+            name = "search_web",
+            description = "Search the live web and get back pages with snippets and dates. Use " +
+                "for anything that changes or that you cannot know for certain: news, scores, " +
+                "prices, opening times, who someone is, what something is. Answer from what it " +
+                "returns instead of guessing.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "query" to "What to look up, phrased as a search query.",
+            ),
+        ) { args ->
+            withContext(Dispatchers.IO) { search.search(args.optString("query")) }
         },
         Tool(
             name = "weather",

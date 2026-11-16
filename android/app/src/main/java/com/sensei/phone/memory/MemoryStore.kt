@@ -19,6 +19,16 @@ data class PendingPush(
 data class Note(val text: String, val createdAt: Long)
 
 /**
+ * A reminder that is still waiting to fire.
+ *
+ * Stored rather than kept only in the alarm, because an alarm does not survive a
+ * reboot or an app update and cannot be listed: "what did I ask you to remind me
+ * about?" needs a row to read, and [id] is what the alarm is keyed by so it can
+ * be cancelled again.
+ */
+data class Reminder(val id: Long, val text: String, val triggerAt: Long)
+
+/**
  * Phone-side memory.
  *
  * Two tables on purpose:
@@ -54,13 +64,86 @@ class MemoryStore(context: Context) :
                 "created_at INTEGER NOT NULL)"
         )
         createNotes(db)
+        createReminders(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // Notes arrived after the first release, so a store created by it has to
         // be given the table rather than recreated.
         if (oldVersion < 2) createNotes(db)
+        if (oldVersion < 3) createReminders(db)
     }
+
+    private fun createReminders(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS reminders (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "text TEXT NOT NULL, " +
+                "trigger_at INTEGER NOT NULL, " +
+                "created_at INTEGER NOT NULL)"
+        )
+    }
+
+    /** Store a reminder and hand back the row the alarm is keyed by. */
+    fun addReminder(text: String, triggerAt: Long): Reminder {
+        val id = writableDatabase.insert(
+            "reminders",
+            null,
+            ContentValues().apply {
+                put("text", text)
+                put("trigger_at", triggerAt)
+                put("created_at", System.currentTimeMillis())
+            },
+        )
+        return Reminder(id, text, triggerAt)
+    }
+
+    /**
+     * Reminders still to come, soonest first.
+     *
+     * Rows more than a minute past are dropped on the way: they have either
+     * fired (the receiver removes them) or were lost with the alarm, and leaving
+     * them would make her read out reminders that can never arrive.
+     */
+    fun pendingReminders(): List<Reminder> {
+        writableDatabase.delete(
+            "reminders",
+            "trigger_at < ?",
+            arrayOf((System.currentTimeMillis() - 60_000L).toString()),
+        )
+        return queryReminders("trigger_at >= ?", arrayOf((System.currentTimeMillis() - 60_000L).toString()))
+    }
+
+    /** Every stored row — used to re-arm alarms after a reboot. */
+    fun storedReminders(): List<Reminder> = queryReminders(null, null)
+
+    private fun queryReminders(selection: String?, args: Array<String>?): List<Reminder> {
+        val out = mutableListOf<Reminder>()
+        readableDatabase.query(
+            "reminders",
+            arrayOf("id", "text", "trigger_at"),
+            selection,
+            args,
+            null,
+            null,
+            "trigger_at ASC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                out += Reminder(cursor.getLong(0), cursor.getString(1), cursor.getLong(2))
+            }
+        }
+        return out
+    }
+
+    fun deleteReminder(id: Long) {
+        writableDatabase.delete("reminders", "id = ?", arrayOf(id.toString()))
+    }
+
+    /** Delete reminders whose text contains [text]; returns how many went. */
+    fun deleteRemindersMatching(text: String): Int =
+        writableDatabase.delete("reminders", "text LIKE ?", arrayOf("%$text%"))
+
+    fun deleteAllReminders(): Int = writableDatabase.delete("reminders", null, null)
 
     private fun createNotes(db: SQLiteDatabase) {
         db.execSQL(
@@ -300,6 +383,6 @@ class MemoryStore(context: Context) :
 
     private companion object {
         const val DB_NAME = "sensei_phone.db"
-        const val DB_VERSION = 2
+        const val DB_VERSION = 3
     }
 }

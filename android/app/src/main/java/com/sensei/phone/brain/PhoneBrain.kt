@@ -2,6 +2,8 @@ package com.sensei.phone.brain
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 
 /**
  * The agent loop that runs on the phone.
@@ -85,7 +87,12 @@ class PhoneBrain(
                 "a tab, took a screenshot or touched PC files. Say plainly that it needs the " +
                 "laptop, and only offer actions you have tools for."
         }
-        return BASE_PROMPT + "\n\n" + reach + "\n\n" + memory
+        // Without a date in the prompt "is that today?" is a guess, and a model
+        // guessing about dates reads out last year's schedule with confidence.
+        val now = LocalDateTime.now()
+            .format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, h:mm a"))
+        return BASE_PROMPT + "\n\nIt is now $now on the user's phone." + "\n\n" +
+            reach + "\n\n" + memory
     }
 
     private fun userMessage(text: String): JSONObject =
@@ -130,6 +137,15 @@ class PhoneBrain(
             When the user shares something worth keeping, call remember_fact. Use recall_facts when
             they ask what you remember. Never invent a memory. If a request needs something you
             cannot do, say so in one sentence and offer what you can.
+
+            For anything that changes or that you cannot be certain of — news, scores, prices,
+            opening times, who someone is, what a place is like — call search_web and answer from
+            what comes back, mentioning the date when freshness matters. Never answer those from
+            memory and never invent a fact, a link or a source. If the search returns nothing useful,
+            say you couldn't find it.
+
+            "What's on today" means read_calendar, not a guess. "What did I ask you to remind me
+            about" means list_reminders. When they want a reminder gone, use cancel_reminder.
         """.trimIndent()
     }
 }

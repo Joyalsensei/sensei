@@ -1,11 +1,9 @@
 package com.sensei.phone.control
 
-import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.PowerManager
 import android.provider.AlarmClock
 import android.provider.CalendarContract
@@ -44,11 +42,10 @@ class SelfCheck(private val context: Context) {
             "$apps apps visible to her"
         }
 
-        checks += if (canScheduleExact()) {
-            "exact alarms allowed"
-        } else {
-            "exact alarms not allowed, so reminders can arrive a little late"
-        }
+        // Reminders now use the system alarm-clock path, which needs no
+        // permission, so what can still silence one is the channel itself.
+        checks += if (reminderChannelOn()) "reminder channel on" else "reminder channel off in settings"
+        checks += if (canWriteCalendar()) "calendar writable" else "calendar not writable"
         checks += if (ignoringBattery()) "battery: unrestricted" else "battery: may delay reminders"
 
         return checks.joinToString("; ") + "."
@@ -94,11 +91,18 @@ class SelfCheck(private val context: Context) {
         return manager.areNotificationsEnabled()
     }
 
-    private fun canScheduleExact(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
-        val manager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+    private fun reminderChannelOn(): Boolean {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return false
-        return manager.canScheduleExactAlarms()
+        val channel = manager.getNotificationChannel(ReminderReceiver.CHANNEL_ID) ?: return false
+        return channel.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    private fun canWriteCalendar(): Boolean = try {
+        context.checkSelfPermission(android.Manifest.permission.WRITE_CALENDAR) ==
+            PackageManager.PERMISSION_GRANTED
+    } catch (e: Exception) {
+        false
     }
 
     private fun ignoringBattery(): Boolean {

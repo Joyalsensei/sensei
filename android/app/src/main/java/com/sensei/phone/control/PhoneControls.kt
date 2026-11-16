@@ -121,6 +121,20 @@ class PhoneControls(private val context: Context) {
 
     /** A short whitelist of settings pages, each one a real Settings action. */
     fun openSettings(page: String): String {
+        val wanted = page.trim().lowercase()
+        // SENSEI's own notification switches are the one page she may need to
+        // send the user to on purpose: reminders are only as loud as this.
+        if (wanted.contains("notification")) {
+            val own = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return if (launch(own)) {
+                "Opened my notification settings — turn notifications on, and keep the " +
+                    "Reminders channel loud."
+            } else {
+                "There's no notification settings screen here."
+            }
+        }
         val (action, label) = when (page.trim().lowercase()) {
             "", "settings", "main" -> Settings.ACTION_SETTINGS to "Settings"
             "wifi", "wi-fi", "wireless", "network" -> Settings.ACTION_WIFI_SETTINGS to "Wi-Fi"

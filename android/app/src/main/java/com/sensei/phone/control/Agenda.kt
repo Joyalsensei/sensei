@@ -36,11 +36,27 @@ class Agenda(private val context: Context) {
 
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now()
-        val (from, to, label) = when (range.trim().lowercase()) {
-            "", "today", "now", "tonight" -> Triple(today, today, "today")
-            "tomorrow", "tmr" -> Triple(today.plusDays(1), today.plusDays(1), "tomorrow")
-            "week", "this week", "week ahead", "next 7 days", "next week" ->
+        val wanted = range.trim().lowercase()
+        val weekdays = listOf(
+            "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        )
+        val weekday = weekdays.indexOfFirst { wanted.contains(it) }
+        val (from, to, label) = when {
+            wanted.isEmpty() || wanted.contains("today") || wanted == "now" || wanted == "tonight" ->
+                Triple(today, today, "today")
+            wanted.contains("tomorrow") -> {
+                val day = today.plusDays(1)
+                Triple(day, day, "tomorrow")
+            }
+            wanted.contains("week") || wanted.contains("7 days") ->
                 Triple(today, today.plusDays(6), "the week ahead")
+            // "what's on Monday" means the coming Monday, not last week's.
+            weekday >= 0 -> {
+                val target = java.time.DayOfWeek.of(weekday + 1)
+                val delta = ((target.value - today.dayOfWeek.value) + 7) % 7
+                val day = today.plusDays(delta.toLong())
+                Triple(day, day, day.format(dateFormat))
+            }
             else -> Triple(today, today, "today")
         }
 

@@ -19,6 +19,11 @@
          (it is the calendar app's own insert screen), but answering "what's on
          today" does. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <!-- Writing an event straight in, instead of opening the calendar editor
+         and hoping the user taps save. Denied, she opens the editor and says so. -->
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <!-- Android clears every alarm on reboot, so reminders have to be re-armed. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Android 11+ package visibility: needed to find the speech recognizer,
          and to see the launcher apps so "open YouTube" can resolve a package. -->
@@ -68,6 +73,19 @@
         <receiver
             android:name=".control.ReminderReceiver"
             android:exported="false" />
+
+        <!-- Alarms don't survive a reboot or an app update; this puts the
+             stored reminders back so a reminder set yesterday still rings. -->
+        <receiver
+            android:name=".control.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

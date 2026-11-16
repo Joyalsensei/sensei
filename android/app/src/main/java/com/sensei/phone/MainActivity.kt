@@ -26,6 +26,7 @@ import com.sensei.phone.brain.PhoneBrain
 import com.sensei.phone.brain.ToolRegistry
 import com.sensei.phone.databinding.ActivityMainBinding
 import com.sensei.phone.memory.MemoryStore
+import com.sensei.phone.control.Search
 import com.sensei.phone.sync.RelayClient
 import com.sensei.phone.sync.SyncClient
 import com.sensei.phone.sync.SyncException
@@ -84,7 +85,12 @@ class MainActivity : AppCompatActivity() {
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         memory = MemoryStore(this)
         relay.update(pcUrl(), pcToken())
-        registry = ToolRegistry(this, memory, relay)
+        registry = ToolRegistry(
+            this,
+            memory,
+            relay,
+            search = Search { prefs.getString(KEY_SEARCH_KEY, "").orEmpty().trim() },
+        )
         voice = PhoneVoice(this)
         voice.setPreferredVoice(prefs.getString(KEY_VOICE, null))
 
@@ -125,6 +131,9 @@ class MainActivity : AppCompatActivity() {
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_CALENDAR,
+            // Without this she can read the calendar but not put anything in it,
+            // and adding an event would quietly become "open the editor".
+            Manifest.permission.WRITE_CALENDAR,
         )) {
             if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) wanted += permission
         }
@@ -473,6 +482,14 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         }
+        val searchInput = EditText(this).apply {
+            hint = "Exa API key (exa.ai) — for web search"
+            setText(searchKey())
+            setSingleLine()
+            setSelectAllOnFocus(true)
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
         val geminiInput = EditText(this).apply {
             hint = "Gemini API key (Google AI Studio) — fallback"
             setText(apiKey())
@@ -487,6 +504,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(pad, pad / 2, pad, 0)
             addView(groqInput)
             addView(geminiInput)
+            addView(searchInput)
         }
 
         AlertDialog.Builder(this)
@@ -494,13 +512,16 @@ class MainActivity : AppCompatActivity() {
             .setMessage(
                 "Groq is used first — free tier, about 1,000 requests a day per model " +
                     "and much faster replies. Gemini is the fallback for when Groq is " +
-                    "out. Either key alone is enough. Both stay on this phone.",
+                    "out. Either key alone is enough. The Exa key is what lets her " +
+                    "actually search the web instead of guessing. All three stay on " +
+                    "this phone.",
             )
             .setView(layout)
             .setPositiveButton("Save") { _, _ ->
                 prefs.edit()
                     .putString(KEY_GROQ_KEY, groqInput.text.toString().trim())
                     .putString(KEY_API_KEY, geminiInput.text.toString().trim())
+                    .putString(KEY_SEARCH_KEY, searchInput.text.toString().trim())
                     .apply()
                 rebuildBrain()
                 setStatus("Ready")
@@ -513,6 +534,8 @@ class MainActivity : AppCompatActivity() {
     private fun apiKey(): String = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
 
     private fun groqKey(): String = prefs.getString(KEY_GROQ_KEY, "").orEmpty().trim()
+
+    private fun searchKey(): String = prefs.getString(KEY_SEARCH_KEY, "").orEmpty().trim()
 
     private fun versionLabel(): String = try {
         packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
@@ -551,6 +574,7 @@ class MainActivity : AppCompatActivity() {
         const val KEY_API_KEY = "gemini_api_key"
         const val KEY_GROQ_KEY = "groq_api_key"
         const val KEY_VOICE = "tts_voice"
+        const val KEY_SEARCH_KEY = "search_api_key"
         const val KEY_PC_URL = "pc_url"
         const val KEY_PC_TOKEN = "pc_token"
         // At most one sync a minute unless the user taps the button.
