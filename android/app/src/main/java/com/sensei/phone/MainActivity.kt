@@ -23,9 +23,11 @@ import com.sensei.phone.brain.GroqClient
 import com.sensei.phone.brain.LlmChain
 import com.sensei.phone.brain.LlmClient
 import com.sensei.phone.brain.PhoneBrain
+import com.sensei.phone.brain.QuickActions
 import com.sensei.phone.brain.ToolRegistry
 import com.sensei.phone.databinding.ActivityMainBinding
 import com.sensei.phone.memory.MemoryStore
+import com.sensei.phone.control.PhoneControls
 import com.sensei.phone.control.Search
 import com.sensei.phone.sync.RelayClient
 import com.sensei.phone.sync.SyncClient
@@ -56,6 +58,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var memory: MemoryStore
     private lateinit var registry: ToolRegistry
     private lateinit var voice: PhoneVoice
+
+    /** Shared by the tools and the fast lane, so both dial the same way. */
+    private val controls by lazy { PhoneControls(this) }
     private val syncClient = SyncClient()
     private val relay = RelayClient()
 
@@ -90,6 +95,7 @@ class MainActivity : AppCompatActivity() {
             this,
             memory,
             relay,
+            controls = controls,
             search = Search { prefs.getString(KEY_SEARCH_KEY, "").orEmpty().trim() },
         )
         voice = PhoneVoice(this)
@@ -520,7 +526,11 @@ class MainActivity : AppCompatActivity() {
         val clients = mutableListOf<LlmClient>()
         groqKey().takeIf { it.isNotEmpty() }?.let { clients += GroqClient(it) }
         apiKey().takeIf { it.isNotEmpty() }?.let { clients += GeminiClient(it) }
-        return if (clients.isEmpty()) null else PhoneBrain(LlmChain(clients), registry) { backendMode }
+        return if (clients.isEmpty()) {
+            null
+        } else {
+            PhoneBrain(LlmChain(clients), registry, QuickActions(controls)) { backendMode }
+        }
     }
 
     /**

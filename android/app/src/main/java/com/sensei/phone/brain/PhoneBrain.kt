@@ -15,6 +15,8 @@ import java.time.format.DateTimeFormatter
 class PhoneBrain(
     private val client: LlmClient,
     private val registry: ToolRegistry,
+    /** Commands answered without a model round trip at all. */
+    private val quick: QuickActions? = null,
     /** Read per request, so the laptop coming or going doesn't reset the
      *  conversation the way rebuilding the brain would. */
     private val backend: () -> Backend = { Backend.PHONE },
@@ -27,6 +29,12 @@ class PhoneBrain(
 
     suspend fun ask(userText: String): String {
         lastTurnTools = emptyList()
+        // "Call mum" gets the dialer opened in a few hundred milliseconds; the
+        // model still handles everything this doesn't recognise.
+        quick?.handle(userText)?.let { spoken ->
+            lastTurnTools = listOf("quick_call")
+            return spoken
+        }
         history += userMessage(userText)
         trimHistory()
 
@@ -50,10 +58,12 @@ class PhoneBrain(
 
             lastTurnTools = lastTurnTools + calls.map { it.name }
             val responses = JSONArray()
+            val results = mutableListOf<String>()
             for (call in calls) {
                 val tool = registry.find(call.name, backend())
                 val result = tool?.run(call.args)
                     ?: "That tool isn't available in this mode."
+                results += result
                 responses.put(
                     JSONObject().put(
                         "functionResponse",
@@ -62,6 +72,17 @@ class PhoneBrain(
                             .put("response", JSONObject().put("result", result)),
                     ),
                 )
+            }
+
+            // One action tool that already talks like her: say it now rather
+            // than paying for another request to have the model repeat it.
+            if (calls.size == 1 && registry.speaksForItself(calls.first().name)) {
+                val spoken = results.first().trim()
+                if (spoken.isNotEmpty() && spoken.length <= MAX_DIRECT_CHARS) {
+                    history += JSONObject().put("role", "user").put("parts", responses)
+                    trimHistory()
+                    return spoken
+                }
             }
             history += JSONObject().put("role", "user").put("parts", responses)
             trimHistory()
@@ -118,6 +139,9 @@ class PhoneBrain(
     private companion object {
         const val MAX_ROUNDS = 5
         const val MAX_HISTORY = 20
+
+        /** Past this the tool is explaining something, and the model should word it. */
+        const val MAX_DIRECT_CHARS = 200
 
         val BASE_PROMPT = """
             You are SENSEI, the user's personal voice assistant, running on their Android phone.

@@ -517,6 +517,22 @@ class ToolRegistry(
         name.lowercase().filter { it.isLetterOrDigit() }
 
     private companion object {
+        /** Tools that already answer in the words she would say. */
+        val SELF_SPEAKING = setOf(
+            "call_contact",
+            "open_app",
+            "open_settings",
+            "set_volume",
+            "media_control",
+            "flashlight",
+            "set_alarm",
+            "set_timer",
+            "set_reminder",
+            "cancel_reminder",
+            "save_note",
+            "remember_fact",
+        )
+
         /** Apps people ask for by name whose package the launcher query may miss. */
         val KNOWN_PACKAGES = mapOf(
             "spotify" to "com.spotify.music",
@@ -550,6 +566,15 @@ class ToolRegistry(
         } catch (e: Exception) {
             "The laptop isn't reachable right now."
         }
+
+    /**
+     * Tools whose return value is the reply itself, not a report about it.
+     *
+     * The brain speaks these straight back instead of spending a round trip
+     * asking the model to paraphrase "Calling mum." into "Calling mum." — that
+     * second request is most of what made an action feel slow.
+     */
+    fun speaksForItself(name: String): Boolean = name in SELF_SPEAKING
 
     private fun objectSchema(
         vararg properties: Pair<String, String>,

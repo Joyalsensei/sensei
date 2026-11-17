@@ -177,7 +177,7 @@ class PhoneControls(private val context: Context) {
                 return "I can't see your contacts — allow Contacts for SENSEI, " +
                     "or tell me the number and I'll dial it."
             }
-            findNumber(wanted)
+            numberFor(wanted)
                 ?: return "I couldn't find $wanted in your contacts. Tell me the number if " +
                     "I should dial it."
         }
@@ -195,7 +195,7 @@ class PhoneControls(private val context: Context) {
     }
 
     /** First contact whose display name matches, preferring a prefix match. */
-    private fun findNumber(name: String): String? {
+    fun numberFor(name: String): String? {
         val columns = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER,
