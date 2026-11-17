@@ -43,6 +43,20 @@ object SpeechPlan {
     fun script(reply: String): String =
         sentences(clean(reply)).joinToString(" <short pause> ")
 
+    /**
+     * The reply cut in two: the opening sentence, then everything after it.
+     *
+     * Two cloud requests instead of one, so the first word arrives after a
+     * sentence has been synthesised rather than after the whole reply has — and
+     * the second half is ready before the first has finished playing.
+     */
+    fun split(reply: String): List<String> {
+        val text = clean(reply)
+        val sentences = sentences(text)
+        if (sentences.size <= 1) return listOf(text).filter { it.isNotBlank() }
+        return listOf(sentences.first(), sentences.drop(1).joinToString(" "))
+    }
+
     /** Markdown and list scaffolding, which should never be pronounced. */
     fun clean(reply: String): String {
         var text = reply

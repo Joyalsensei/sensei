@@ -15,6 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -268,10 +270,10 @@ class PhoneVoice(private val context: Context) {
      * key, no signal, an empty quota, a model that didn't answer — returns
      * false so the phone's own voice takes over instead of going silent.
      */
-    private suspend fun speakWithGemini(text: String): Boolean {
+    private suspend fun speakWithGemini(text: String): Boolean = coroutineScope {
         val key = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
         val mode = prefs.getString(KEY_ENGINE, ENGINE_AUTO).orEmpty()
-        if (key.isEmpty() || mode == ENGINE_ANDROID || !online()) return false
+        if (key.isEmpty() || mode == ENGINE_ANDROID || !online()) return@coroutineScope false
 
         val client = GeminiTts(key)
         gemini = client
@@ -279,12 +281,32 @@ class PhoneVoice(private val context: Context) {
             .ifBlank { GeminiTts.DEFAULT_STYLE }
         val voice = prefs.getString(KEY_GEMINI_VOICE, GeminiTts.DEFAULT_VOICE).orEmpty()
             .ifBlank { GeminiTts.DEFAULT_VOICE }
-        val audio = client.synthesize(SpeechPlan.script(text), style, voice) ?: return false
-        if (stopped.get()) return true
+
+        // Asking for the whole reply in one request means the first word waits
+        // for the last sentence to be synthesised. The opening line goes alone,
+        // so she starts talking in one sentence's worth of time, and the rest is
+        // written to audio while that line is already playing.
+        val pieces = SpeechPlan.split(text)
+        val opener = client.synthesize(SpeechPlan.script(pieces.first()), style, voice)
+            ?: return@coroutineScope false
+        val rest = if (pieces.size > 1) {
+            async(Dispatchers.IO) {
+                client.synthesize(SpeechPlan.script(pieces[1]), style, voice)
+            }
+        } else {
+            null
+        }
+
+        if (stopped.get()) return@coroutineScope true
         // Blocking playback: it belongs off the main thread, or a long reply
         // freezes the screen while she talks.
-        withContext(Dispatchers.IO) { client.play(audio, stopped) }
-        return true
+        withContext(Dispatchers.IO) { client.play(opener, stopped) }
+
+        val remainder = rest?.await()
+        if (!stopped.get() && remainder != null) {
+            withContext(Dispatchers.IO) { client.play(remainder, stopped) }
+        }
+        true
     }
 
     private suspend fun speakWithAndroid(text: String, done: CompletableDeferred<Unit>) {
