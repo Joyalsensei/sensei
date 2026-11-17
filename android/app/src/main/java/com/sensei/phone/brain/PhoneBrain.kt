@@ -27,7 +27,15 @@ class PhoneBrain(
     var lastTurnTools: List<String> = emptyList()
         private set
 
-    suspend fun ask(userText: String): String {
+    /**
+     * @param onSentence called with each finished sentence *while* the answer
+     *        is still being written, so the voice can start talking before the
+     *        model has finished thinking.
+     */
+    suspend fun ask(
+        userText: String,
+        onSentence: suspend (String) -> Unit = {},
+    ): String {
         lastTurnTools = emptyList()
         // "Call mum" gets the dialer opened in a few hundred milliseconds; the
         // model still handles everything this doesn't recognise.
@@ -39,11 +47,19 @@ class PhoneBrain(
         trimHistory()
 
         repeat(MAX_ROUNDS) {
-            val reply = client.generate(
+            // Sentences leave this round as soon as they are complete, so the
+            // wait before the first spoken word is one sentence, not one reply.
+            var spoke = false
+            val cutter = SentenceCutter { sentence ->
+                spoke = true
+                onSentence(sentence)
+            }
+            val reply = client.stream(
                 system = buildSystemPrompt(),
                 contents = JSONArray(history),
                 declarations = registry.declarationsFor(backend()),
-            )
+            ) { piece -> cutter.push(piece) }
+            cutter.flush()
 
             // Echo the model turn back so the next request has the full pair.
             history += JSONObject()
@@ -76,7 +92,7 @@ class PhoneBrain(
 
             // One action tool that already talks like her: say it now rather
             // than paying for another request to have the model repeat it.
-            if (calls.size == 1 && registry.speaksForItself(calls.first().name)) {
+            if (calls.size == 1 && !spoke && registry.speaksForItself(calls.first().name)) {
                 val spoken = results.first().trim()
                 if (spoken.isNotEmpty() && spoken.length <= MAX_DIRECT_CHARS) {
                     history += JSONObject().put("role", "user").put("parts", responses)
@@ -134,6 +150,63 @@ class PhoneBrain(
         if (message.optString("role") != "user") return false
         val parts = message.optJSONArray("parts") ?: return false
         return parts.optJSONObject(0)?.optString("text")?.isNotEmpty() == true
+    }
+
+    /**
+     * Cuts a growing answer into speakable sentences.
+     *
+     * Text arrives in fragments, so a sentence is only released once it is
+     * certainly finished — a full stop at the end of the buffer could still grow
+     * into "3.5 million", so it waits for the next word to decide.
+     */
+    private class SentenceCutter(private val emit: suspend (String) -> Unit) {
+
+        private val buffer = StringBuilder()
+
+        suspend fun push(piece: String) {
+            buffer.append(piece)
+            while (true) {
+                val text = buffer.toString()
+                val cut = endOfFirstSentence(text) ?: break
+                val sentence = text.substring(0, cut).trim()
+                buffer.delete(0, cut)
+                if (sentence.isNotEmpty()) emit(sentence)
+            }
+            // A model that forgets punctuation shouldn't stay silent forever.
+            if (buffer.length > LONG_ENOUGH) {
+                val text = buffer.toString()
+                val cut = text.lastIndexOf(' ')
+                if (cut > 0) {
+                    val sentence = text.substring(0, cut).trim()
+                    buffer.delete(0, cut + 1)
+                    if (sentence.isNotEmpty()) emit(sentence)
+                }
+            }
+        }
+
+        suspend fun flush() {
+            val rest = buffer.toString().trim()
+            buffer.setLength(0)
+            if (rest.isNotEmpty()) emit(rest)
+        }
+
+        /** Index just past the terminator, or null while it may still grow. */
+        private fun endOfFirstSentence(text: String): Int? {
+            for (index in text.indices) {
+                val char = text[index]
+                if (char != '.' && char != '!' && char != '?') continue
+                if (index + 1 >= text.length) return null
+                val next = text[index + 1]
+                // "3.5" and "9.30" are numbers, not the end of a thought.
+                if (!next.isWhitespace()) continue
+                return index + 1
+            }
+            return null
+        }
+
+        private companion object {
+            const val LONG_ENOUGH = 220
+        }
     }
 
     private companion object {

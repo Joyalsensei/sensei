@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -223,6 +224,92 @@ class PhoneVoice(private val context: Context) {
     /** Fire and forget: used by a turn, where nothing waits on the audio. */
     fun speak(text: String) {
         start(text)
+    }
+
+    /**
+     * A voice session fed sentence by sentence as the model writes them.
+     *
+     * Synthesis of the next sentence runs while the current one is playing, so
+     * an answer arrives as one stretch of speech rather than stopping for a
+     * round trip at every full stop.
+     *
+     * Null means the phone's own engine is the voice: it speaks locally with
+     * nothing to wait for, so [speak] at the end of the turn is already fast.
+     */
+    fun stream(): SpeechStream? {
+        val key = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
+        val mode = prefs.getString(KEY_ENGINE, ENGINE_AUTO).orEmpty()
+        if (key.isEmpty() || mode == ENGINE_ANDROID || !online()) return null
+
+        stop()
+        stopped.set(false)
+        onSpeakingChanged?.invoke(true)
+
+        val client = GeminiTts(key)
+        gemini = client
+        val style = prefs.getString(KEY_STYLE, GeminiTts.DEFAULT_STYLE).orEmpty()
+            .ifBlank { GeminiTts.DEFAULT_STYLE }
+        val voice = prefs.getString(KEY_GEMINI_VOICE, GeminiTts.DEFAULT_VOICE).orEmpty()
+            .ifBlank { GeminiTts.DEFAULT_VOICE }
+
+        val sentences = Channel<String>(Channel.UNLIMITED)
+        val audio = Channel<ByteArray>(2)
+
+        val producer = scope.launch(Dispatchers.IO) {
+            try {
+                while (!stopped.get()) {
+                    val first = sentences.receiveCatching().getOrNull() ?: break
+                    val batch = StringBuilder(first)
+                    // Whatever has already arrived comes with it: the same start
+                    // time, but one request instead of three.
+                    while (true) {
+                        val more = sentences.tryReceive().getOrNull() ?: break
+                        batch.append(' ').append(more)
+                    }
+                    val bytes = client.synthesize(
+                        SpeechPlan.script(batch.toString()),
+                        style,
+                        voice,
+                    ) ?: break
+                    if (stopped.get()) break
+                    audio.send(bytes)
+                }
+            } finally {
+                audio.close()
+            }
+        }
+
+        val player = scope.launch(Dispatchers.IO) {
+            try {
+                while (true) {
+                    val bytes = audio.receiveCatching().getOrNull() ?: break
+                    if (stopped.get()) break
+                    client.play(bytes, stopped)
+                }
+            } finally {
+                onSpeakingChanged?.invoke(false)
+                producer.cancel()
+            }
+        }
+        speechJob = player
+
+        return SpeechStream(
+            enqueue = { sentence -> sentences.trySend(sentence) },
+            close = { sentences.close() },
+        )
+    }
+
+    /** One turn's sentences, handed over while the reply is still being written. */
+    class SpeechStream internal constructor(
+        private val enqueue: (String) -> Unit,
+        private val close: () -> Unit,
+    ) {
+        fun say(sentence: String) {
+            if (sentence.isNotBlank()) enqueue(sentence)
+        }
+
+        /** No more sentences: the remaining audio still plays out. */
+        fun finish() = close()
     }
 
     /** Used by reminders and the morning briefing, which outlive the caller. */

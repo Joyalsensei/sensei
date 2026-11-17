@@ -22,6 +22,25 @@ interface LlmClient {
         contents: JSONArray,
         declarations: JSONArray,
     ): ModelReply
+
+    /**
+     * The same turn, but the answer's words are handed over as they arrive.
+     *
+     * Waiting for a whole reply before speaking is what made a turn feel long:
+     * the user sat in silence through every sentence the model had not finished
+     * yet. A provider that can't stream falls back to one shot, so callers can
+     * always use this.
+     */
+    suspend fun stream(
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
+        onText: suspend (String) -> Unit,
+    ): ModelReply {
+        val reply = generate(system, contents, declarations)
+        reply.text?.takeIf { it.isNotBlank() }?.let { onText(it) }
+        return reply
+    }
 }
 
 /**
@@ -82,6 +101,51 @@ class LlmChain(providers: List<LlmClient>) : LlmClient {
             } catch (e: IOException) {
                 // A provider that can't be reached shouldn't end the turn: the
                 // other one may still answer over a working route.
+                lastProblem = BrainException(networkText(e))
+            }
+        }
+
+        throw lastProblem ?: BrainException("No AI provider answered.")
+    }
+
+    override suspend fun stream(
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
+        onText: suspend (String) -> Unit,
+    ): ModelReply {
+        if (clients.isEmpty()) {
+            throw BrainException("No AI provider is set up — tap Key and add one.")
+        }
+
+        val order = buildList {
+            if (preferred in clients.indices) add(preferred)
+            for (index in clients.indices) if (index != preferred) add(index)
+        }
+
+        // Once a word has been spoken out loud, changing provider mid-turn
+        // would restart the answer from the top with a different voice
+        // halfway through, so the failure is passed on instead.
+        var spoke = false
+        val relayText: suspend (String) -> Unit = { piece ->
+            if (piece.isNotEmpty()) {
+                spoke = true
+                onText(piece)
+            }
+        }
+
+        var lastProblem: BrainException? = null
+        for (index in order) {
+            val client = clients[index]
+            try {
+                val reply = client.stream(system, contents, declarations, relayText)
+                preferred = index
+                return reply
+            } catch (e: BrainException) {
+                if (spoke) throw e
+                lastProblem = e
+            } catch (e: IOException) {
+                if (spoke) throw BrainException(networkText(e))
                 lastProblem = BrainException(networkText(e))
             }
         }

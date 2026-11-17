@@ -67,6 +67,9 @@ class MainActivity : AppCompatActivity() {
     private var backendMode = Backend.PHONE
     /** Duration of the last turn, so "slow" can be attributed instead of guessed. */
     private var lastTurnMs = 0L
+
+    /** How long the last turn took to say its first word. */
+    private var lastFirstWordMs = 0L
     private var brain: PhoneBrain? = null
     private var busy = false
     private var syncing = false
@@ -336,14 +339,32 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val startedAt = System.currentTimeMillis()
+            var spoke = false
+            lastFirstWordMs = 0L
+            // Null when the phone's own engine will do the talking; then there
+            // is nothing to overlap and the whole reply is spoken at the end.
+            val stream = voice.stream()
             try {
-                val reply = active.ask(text)
+                val reply = active.ask(text) { sentence ->
+                    if (!spoke) {
+                        spoke = true
+                        lastFirstWordMs = System.currentTimeMillis() - startedAt
+                    }
+                    stream?.say(sentence)
+                }
                 lastTurnMs = System.currentTimeMillis() - startedAt
                 appendLine("SENSEI", reply)
                 reportTurn(text, reply, lastTurnMs, active.lastTurnTools)
                 setStatus("Speaking…")
-                voice.speak(reply)
+                if (stream != null) {
+                    // A fast-lane call or a tool's own line was never streamed.
+                    if (!spoke) voice.speak(reply)
+                    stream.finish()
+                } else {
+                    voice.speak(reply)
+                }
             } catch (e: Exception) {
+                stream?.finish()
                 lastTurnMs = System.currentTimeMillis() - startedAt
                 appendLine("SENSEI", "I couldn't think that through: ${e.message ?: "unknown error"}")
                 showReady()
@@ -538,7 +559,13 @@ class MainActivity : AppCompatActivity() {
      * number there is no way to tell "the model is slow" from "speech is slow".
      */
     private fun showReady() {
-        setStatus(if (lastTurnMs > 0) "Ready · last turn ${lastTurnMs} ms" else "Ready")
+        setStatus(
+            when {
+                lastTurnMs <= 0 -> "Ready"
+                lastFirstWordMs > 0 -> "Ready · first word ${lastFirstWordMs} ms · turn ${lastTurnMs} ms"
+                else -> "Ready · last turn ${lastTurnMs} ms"
+            },
+        )
     }
 
     private fun hasProvider(): Boolean = groqKey().isNotEmpty() || apiKey().isNotEmpty()

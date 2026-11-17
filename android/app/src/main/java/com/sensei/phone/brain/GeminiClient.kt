@@ -53,6 +53,13 @@ class GeminiClient(private val apiKey: String) : LlmClient {
         .callTimeout(CALL_TIMEOUT_S, TimeUnit.SECONDS)
         .build()
 
+    /** Streaming: readTimeout is the gap between chunks, not the whole answer. */
+    private val streamHttp = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(STREAM_READ_TIMEOUT_S, TimeUnit.SECONDS)
+        .callTimeout(STREAM_CALL_TIMEOUT_S, TimeUnit.SECONDS)
+        .build()
+
     override suspend fun generate(
         system: String,
         contents: JSONArray,
@@ -158,6 +165,173 @@ class GeminiClient(private val apiKey: String) : LlmClient {
             // Timeout or no network: this model isn't answering. Move on, and
             // keep a sentence the user can act on for if every model fails.
             Attempt.Busy(networkText(e), 0L)
+        }
+    }
+
+    // ── Streaming ───────────────────────────────────────────────────────────
+
+    /**
+     * Same models, same tools, but the words arrive as they are written.
+     *
+     * The short read timeout matters more than the streaming itself: a model
+     * that accepts a request and then says nothing is what made a turn take 20
+     * seconds, and silence that long is a dead model, not a slow one.
+     */
+    override suspend fun stream(
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
+        onText: suspend (String) -> Unit,
+    ): ModelReply = withContext(Dispatchers.IO) {
+        val startedAt = System.nanoTime()
+        val order = (listOfNotNull(preferred) + MODELS).distinct().filterNot { it in dead }
+        var lastProblem = ""
+
+        for (model in order) {
+            if (elapsedMs(startedAt) > TURN_BUDGET_MS) break
+            when (val attempt = streamModel(model, system, contents, declarations, onText)) {
+                is Attempt.Ok -> {
+                    preferred = model
+                    return@withContext attempt.reply
+                }
+                is Attempt.Gone -> {
+                    dead += model
+                    lastProblem = attempt.message
+                }
+                is Attempt.Busy -> lastProblem = attempt.message
+                is Attempt.Fatal -> throw BrainException(attempt.message)
+            }
+        }
+
+        throw BrainException(
+            lastProblem.takeIf { it.isNotBlank() }
+                ?: "Gemini isn't answering right now — try me again in a moment.",
+        )
+    }
+
+    private suspend fun streamModel(
+        model: String,
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
+        onText: suspend (String) -> Unit,
+    ): Attempt = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put(
+                "systemInstruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(JSONObject().put("text", system)),
+                ),
+            )
+            .put("contents", contents)
+            .put(
+                "tools",
+                JSONArray().put(JSONObject().put("functionDeclarations", declarations)),
+            )
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("temperature", 0.7)
+                    .put("maxOutputTokens", 1024)
+                    .put("thinkingConfig", JSONObject().put("thinkingLevel", "low")),
+            )
+
+        val request = Request.Builder()
+            .url(
+                "https://generativelanguage.googleapis.com/v1beta/models/" +
+                    "$model:streamGenerateContent?alt=sse",
+            )
+            .header("x-goog-api-key", apiKey)
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+
+        val words = StringBuilder()
+        val calls = mutableListOf<FunctionCall>()
+        val parts = JSONArray()
+        var emitted = false
+
+        fun putTogether(): ModelReply {
+            val all = JSONArray()
+            if (words.isNotBlank()) all.put(JSONObject().put("text", words.toString()))
+            for (i in 0 until parts.length()) {
+                parts.optJSONObject(i)?.let { all.put(it) }
+            }
+            return ModelReply(
+                content = JSONObject().put("role", "model").put("parts", all),
+                text = words.toString().trim().ifEmpty { null },
+                functionCalls = calls.toList(),
+            )
+        }
+
+        try {
+            streamHttp.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val raw = response.body?.string().orEmpty()
+                    return@withContext when {
+                        response.code == 404 -> Attempt.Gone(errorText(raw))
+                        response.code == 429 || response.code in SERVER_BUSY ->
+                            Attempt.Busy(errorText(raw), 0L)
+                        else -> Attempt.Fatal(fatalText(response.code, errorText(raw)))
+                    }
+                }
+                val source = response.body?.source()
+                    ?: return@withContext Attempt.Busy("Gemini sent an empty stream.", 0L)
+
+                while (true) {
+                    val line = source.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val payload = line.substring(5).trim()
+                    if (payload.isEmpty()) continue
+                    val root = try {
+                        JSONObject(payload)
+                    } catch (e: Exception) {
+                        continue
+                    }
+
+                    root.optJSONObject("error")?.let { error ->
+                        return@withContext if (emitted) {
+                            Attempt.Ok(putTogether())
+                        } else {
+                            Attempt.Busy(error.optString("message").take(200), 0L)
+                        }
+                    }
+
+                    val chunk = root.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?: continue
+
+                    for (i in 0 until chunk.length()) {
+                        val part = chunk.optJSONObject(i) ?: continue
+                        // Reasoning never gets read out loud.
+                        if (part.optBoolean("thought")) continue
+                        val piece = part.optString("text")
+                        if (piece.isNotEmpty()) {
+                            words.append(piece)
+                            emitted = true
+                            onText(piece)
+                        }
+                        part.optJSONObject("functionCall")?.let { call ->
+                            val args = call.optJSONObject("args") ?: JSONObject()
+                            calls += FunctionCall(call.optString("name"), args)
+                            parts.put(
+                                JSONObject().put(
+                                    "functionCall",
+                                    JSONObject()
+                                        .put("name", call.optString("name"))
+                                        .put("args", args),
+                                ),
+                            )
+                        }
+                    }
+                }
+                return@withContext Attempt.Ok(putTogether())
+            }
+        } catch (e: IOException) {
+            // Keep what was already said; a stall mid-answer ends the turn.
+            if (emitted) Attempt.Ok(putTogether()) else Attempt.Busy(networkText(e), 0L)
         }
     }
 
@@ -274,6 +448,9 @@ class GeminiClient(private val apiKey: String) : LlmClient {
 
         /** Stop walking the chain once a turn has already taken this long. */
         private const val TURN_BUDGET_MS = 25_000L
+
+        private const val STREAM_READ_TIMEOUT_S = 12L
+        private const val STREAM_CALL_TIMEOUT_S = 120L
 
         /** Longest single rate-limit wait worth sitting through mid-turn. */
         private const val MAX_INLINE_WAIT_MS = 8_000L

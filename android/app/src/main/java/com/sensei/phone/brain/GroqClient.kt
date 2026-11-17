@@ -42,6 +42,17 @@ class GroqClient(private val apiKey: String) : LlmClient {
         .callTimeout(CALL_TIMEOUT_S, TimeUnit.SECONDS)
         .build()
 
+    /**
+     * Used for streaming only, where readTimeout means "silence between
+     * tokens" rather than "the whole answer". A dead model is dropped after
+     * [STREAM_READ_TIMEOUT_S] of nothing instead of holding the turn.
+     */
+    private val streamHttp = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(STREAM_READ_TIMEOUT_S, TimeUnit.SECONDS)
+        .callTimeout(STREAM_CALL_TIMEOUT_S, TimeUnit.SECONDS)
+        .build()
+
     override suspend fun generate(
         system: String,
         contents: JSONArray,
@@ -122,6 +133,180 @@ class GroqClient(private val apiKey: String) : LlmClient {
             // keep a sentence the user can act on for if every model fails.
             Attempt.Busy(networkText(e))
         }
+    }
+
+    // ── Streaming ───────────────────────────────────────────────────────────
+
+    /**
+     * Same loop as [generate], but the words come back as they are produced.
+     *
+     * The read timeout here is deliberately short: a model that accepts the
+     * request and then goes quiet used to hold the turn for the full 20s
+     * timeout, which is where a "25 second" first answer came from. Twelve
+     * seconds of silence from a model mid-sentence is never a slow answer, it is
+     * a dead one, so the next model takes over instead.
+     */
+    override suspend fun stream(
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
+        onText: suspend (String) -> Unit,
+    ): ModelReply = withContext(Dispatchers.IO) {
+        val startedAt = System.nanoTime()
+        val order = (listOfNotNull(preferred) + MODELS).distinct().filterNot { it in dead }
+        var lastProblem = ""
+
+        for (model in order) {
+            if (elapsedMs(startedAt) > TURN_BUDGET_MS) break
+            when (val attempt = streamModel(model, system, contents, declarations, onText)) {
+                is Attempt.Ok -> {
+                    preferred = model
+                    return@withContext attempt.reply
+                }
+                is Attempt.Gone -> {
+                    dead += model
+                    lastProblem = attempt.message
+                }
+                is Attempt.Busy -> lastProblem = attempt.message
+                is Attempt.Fatal -> throw BrainException(attempt.message)
+            }
+        }
+
+        throw BrainException(
+            lastProblem.takeIf { it.isNotBlank() }
+                ?: "Groq isn't answering right now — try me again in a moment.",
+        )
+    }
+
+    private suspend fun streamModel(
+        model: String,
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
+        onText: suspend (String) -> Unit,
+    ): Attempt = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("model", model)
+            .put("messages", messages(system, contents))
+            .put("max_tokens", 1024)
+            .put("stream", true)
+
+        val tools = tools(declarations)
+        if (tools.length() > 0) {
+            body.put("tools", tools)
+            body.put("tool_choice", "auto")
+        }
+
+        val request = Request.Builder()
+            .url("https://api.groq.com/openai/v1/chat/completions")
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+
+        val words = StringBuilder()
+        val calls = sortedMapOf<Int, PartialCall>()
+        var emitted = false
+
+        fun putTogether(): ModelReply {
+            val parts = JSONArray()
+            if (words.isNotBlank()) parts.put(JSONObject().put("text", words.toString()))
+            val out = mutableListOf<FunctionCall>()
+            for (call in calls.values) {
+                if (call.name.isBlank()) continue
+                val args = try {
+                    JSONObject(call.args.toString().ifBlank { "{}" })
+                } catch (e: Exception) {
+                    JSONObject()
+                }
+                out += FunctionCall(call.name, args)
+                parts.put(
+                    JSONObject().put(
+                        "functionCall",
+                        JSONObject().put("name", call.name).put("args", args),
+                    ),
+                )
+            }
+            return ModelReply(
+                content = JSONObject().put("role", "model").put("parts", parts),
+                text = words.toString().trim().ifEmpty { null },
+                functionCalls = out,
+            )
+        }
+
+        try {
+            streamHttp.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext classify(response.code, response.body?.string().orEmpty())
+                }
+                val source = response.body?.source()
+                    ?: return@withContext Attempt.Busy("Groq sent an empty stream.")
+
+                while (true) {
+                    val line = source.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val payload = line.substring(5).trim()
+                    if (payload.isEmpty()) continue
+                    if (payload == "[DONE]") break
+                    val root = try {
+                        JSONObject(payload)
+                    } catch (e: Exception) {
+                        continue
+                    }
+
+                    root.optJSONObject("error")?.let { error ->
+                        // Words already spoken can't be unsaid: keep what came
+                        // back rather than throwing the turn away.
+                        return@withContext if (emitted) {
+                            Attempt.Ok(putTogether())
+                        } else {
+                            Attempt.Busy(error.optString("message").take(200))
+                        }
+                    }
+
+                    val delta = root.optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("delta")
+                        ?: continue
+
+                    val piece = delta.optString("content")
+                    if (piece.isNotEmpty()) {
+                        words.append(piece)
+                        emitted = true
+                        onText(piece)
+                    }
+
+                    val deltas = delta.optJSONArray("tool_calls") ?: continue
+                    for (i in 0 until deltas.length()) {
+                        val part = deltas.optJSONObject(i) ?: continue
+                        val call = calls.getOrPut(part.optInt("index", i)) { PartialCall() }
+                        val function = part.optJSONObject("function") ?: continue
+                        function.optString("name").takeIf { it.isNotBlank() }
+                            ?.let { call.name = it }
+                        function.optString("arguments").takeIf { it.isNotEmpty() }
+                            ?.let { call.args.append(it) }
+                    }
+                }
+                return@withContext Attempt.Ok(putTogether())
+            }
+        } catch (e: IOException) {
+            // A stall after the first sentence is the end of the answer, not a
+            // reason to start over with another model and repeat what she said.
+            if (emitted) Attempt.Ok(putTogether()) else Attempt.Busy(networkText(e))
+        }
+    }
+
+    private fun classify(code: Int, raw: String): Attempt = when {
+        code == 404 -> Attempt.Gone(errorText(raw))
+        code == 429 || code in SERVER_BUSY -> Attempt.Busy(errorText(raw))
+        else -> Attempt.Fatal(fatalText(code, errorText(raw)))
+    }
+
+    /** One tool call being assembled from a stream of JSON fragments. */
+    private class PartialCall {
+        var name: String = ""
+        val args = StringBuilder()
     }
 
     // ── Gemini shape → OpenAI shape ─────────────────────────────────────────
@@ -390,5 +575,8 @@ class GroqClient(private val apiKey: String) : LlmClient {
 
         /** Stop walking the chain once a turn has already taken this long. */
         private const val TURN_BUDGET_MS = 20_000L
+
+        private const val STREAM_READ_TIMEOUT_S = 12L
+        private const val STREAM_CALL_TIMEOUT_S = 120L
     }
 }
