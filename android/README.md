@@ -12,7 +12,7 @@ mic → Android STT → text → LLM chain (Groq → Gemini → OpenRouter) → 
 Only text goes to the network. Speech recognition and synthesis are Android's
 own, so no audio leaves the phone.
 
-Current build: **0.27.0** (`versionCode` 27, `app/build.gradle.kts`).
+Current build: **0.29.0** (`versionCode` 29, `app/build.gradle.kts`).
 
 ## What works
 
@@ -38,6 +38,10 @@ Current build: **0.27.0** (`versionCode` 27, `app/build.gradle.kts`).
 - **Reminders that actually ring.** Exact alarms where Android allows it, a
   seeded inexact fallback where it doesn't, re-armed after reboot and after an
   app update.
+- **She asks you things.** A daily check-in speaks a question built from a fact
+  you gave her ("you said you'd finish the report — how's that going?"), inside
+  quiet hours 9 pm–8 am, and goes silent for the day after two unanswered in a
+  row. Set it by voice: "ask me how the report's going every evening at seven".
 - **Voice choice.** Pick one of Gemini's voices (needs a Gemini key and data)
   or any voice on the phone, including one from another installed speech
   engine (Voice → "Speech engine…").

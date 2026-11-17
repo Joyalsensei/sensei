@@ -1,7 +1,7 @@
 # SENSEI — Status
 
 The honest state of the project: what works, what doesn't, what's next, and how
-to check each claim yourself. Updated **2026-11-17**, phone build **0.27.0**.
+to check each claim yourself. Updated **2026-11-17**, phone build **0.29.0**.
 
 Where this file and the code disagree, the code wins.
 
@@ -18,9 +18,10 @@ Where this file and the code disagree, the code wins.
 | HUD / control room at :8090 | Working | High |
 | Standby, Caps Lock, mic handoff | Working | High |
 | Wake-by-name ("Hey SENSEI") | Wired, **model not trained** | n/a — off until trained |
-| Phone app 0.27.0 | Built, installable | **Medium** — I have never seen it run |
+| Phone app 0.29.0 | Built, installable | **Medium** — I have never seen it run |
 | Phone ↔ laptop relay + memory sync | Implemented, laptop side verified | Low until you sync once |
-| Automated tests | Started (`tests/`, stdlib unittest) | Low — small coverage |
+| Python tests (`tests/`, stdlib unittest) | Pairing, `/phone/pair`, relay refusals, sync merge | Medium |
+| Daily check-in (she asks first) | Built, not yet run on a device | Low |
 
 Overall: **~85% for daily use, ~70% against the original plan.** The shortfall is
 proof (on-device testing, tests) and polish (persona tuning, demo video), not
@@ -59,7 +60,7 @@ features.
   single use); the phone redeems it for the token instead of you copying a
   32-character secret across machines.
 
-### Phone (Kotlin, ~7k lines, 0.27.0)
+### Phone (Kotlin, ~7k lines, 0.29.0)
 
 - **Own brain** — Groq → Gemini → OpenRouter in that order, multi-key per
   field, 3-minute cooldown on a spent key, 512-token answers, size-capped
@@ -80,6 +81,11 @@ features.
   permission; header under the status bar; input under the keyboard; Gemini 3
   rejecting tool turns because `thoughtSignature` wasn't echoed; the transcript
   scroller stealing focus so typing went nowhere.
+- **Daily check-in** — she asks the first question once a day, built from a fact
+  the user actually gave her, with quiet hours (9 pm–8 am) and silence after two
+  ignored in a row. No API call: it works with no signal and no quota.
+- **Pairing** — a six-digit code traded for the token, so the secret never
+  crosses a phone keyboard.
 
 ---
 
@@ -89,13 +95,13 @@ Ordered by what's worth doing next, not by what's easiest.
 
 | # | Item | Why it matters | Size | Who |
 |---|---|---|---|---|
-| 1 | **Install 0.27.0 and confirm typing + `pc_*` tools on the device** | Every Android fix so far is reasoned from source. One real pass converts "should work" into "works" | 5 min | you |
+| 1 | **Install 0.29.0 and confirm typing + `pc_*` tools on the device** | Every Android fix so far is reasoned from source. One real pass converts "should work" into "works" | 5 min | you |
 | 2 | **Restart the laptop's `console`/`standby`** | A dashboard from a previous session is running old code and answers `/phone/tools` with 404, so the relay looks broken | 1 command | you |
 | 3 | **Train the "SENSEI" wake model** | The only missing piece of "she wakes when you say her name". `examples/record_wake_samples.py` prepares the samples; the training is a ~1 h openWakeWord Colab job | ~1 h | you |
-| 4 | **Grow the test suite** | Quota rotation, sync merge and the relay have no regression net. Today: `tests/` covers pairing and the tool catalogue only | days | me |
+| 4 | **Grow the test suite** | Quota rotation, memory extraction and the Android brain have no regression net. `tests/` now covers pairing, the pair endpoint, relay refusals and the sync merge | days | me |
 | 5 | **Personality tuning** | She answers correctly but not *characteristically*. Time-of-day warmth, brevity rules per context, and remembering your phrasing are prompt work with tests behind it | days | me |
 | 6 | **In-app automation (see below)** | "Open the app and do the thing I said" — needs an accessibility-based macro runner, and needs a design that can't guess | 3–5 days | me |
-| 7 | **She speaks first (see below)** | Today you always start. Check-ins and questions need a scheduler + notification surface, then optional wake word | 1–2 days | me |
+| 7 | **She speaks first — the rest of it** | The scheduled memory-based check-in is built (one a day, quiet hours, silent after two ignored). Still missing: questions triggered by unlock/arrival, and always-listening | 1–2 days | me |
 | 8 | **Always-on-top orb window** | The HUD is still a browser tab. A frameless always-on-top orb is the FRIDAY look | 1 day | me |
 | 9 | **Architecture diagram + demo video** | The "resume-ready" layer. README diagrams are ASCII today | 1 day | both |
 | 10 | **Semantic memory (vectors)** | Keyword recall misses paraphrases. Deliberately deferred on a 4 GB laptop | 1 day | me |
@@ -134,10 +140,10 @@ without the class of failure you're worried about.
 Today every turn starts with you, apart from reminders and the morning briefing
 which are timers, not curiosity. What's needed:
 
-- **Scheduled check-ins (easy, 1 day).** The phone already has an alarm
-  infrastructure: a check-in is a reminder that speaks a *question* instead of a
-  statement ("You said you'd finish the report — how's it going?"). Reliable, no
-  new permissions, works with the screen off.
+- **Scheduled check-ins (built).** A daily alarm speaks a *question* built from a
+  stored fact ("You said you'd finish the report — how's it going?"), inside
+  quiet hours, silent after two ignored in a row. Set by voice: "ask me how the
+  report's going every evening at seven" (tool `set_check_in`).
 - **Triggered questions (medium).** On unlock, on arriving home, after a meeting
   ends: a question is drafted from memory and posted as a notification with a
   Talk button. No always-on mic needed.

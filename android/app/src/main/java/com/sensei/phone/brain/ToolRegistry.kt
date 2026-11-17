@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import com.sensei.phone.control.Agenda
 import com.sensei.phone.control.Briefing
+import com.sensei.phone.control.CheckIn
 import com.sensei.phone.control.Info
 import com.sensei.phone.control.PhoneControls
 import com.sensei.phone.control.Scheduler
@@ -357,6 +358,19 @@ class ToolRegistry(
             ),
         ) { args ->
             withContext(Dispatchers.IO) { Briefing.set(context, args.optString("time")) }
+        },
+        Tool(
+            name = "set_check_in",
+            description = "Ask the user a question of their own, once a day, at a time they choose — " +
+                "she speaks first, using something they told her. Pass a clock time like 7 pm, or off " +
+                "to stop it. Use for \"ask me how the report's going every evening\", \"check in on me " +
+                "at six\", \"stop the check-ins\".",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "time" to "Clock time, e.g. 7 pm — or off to cancel it.",
+            ),
+        ) { args ->
+            withContext(Dispatchers.IO) { CheckIn.set(context, args.optString("time")) }
         },
         Tool(
             name = "get_directions",

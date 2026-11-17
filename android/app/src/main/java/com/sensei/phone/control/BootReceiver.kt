@@ -32,6 +32,9 @@ class BootReceiver : BroadcastReceiver() {
             // The daily briefing is an alarm too, and Android drops it on the
             // same events; without this it would stop arriving after a reboot.
             Briefing.reschedule(context)
+            // Same for the daily check-in: an appointment she has to keep with
+            // the user, so it can't be the thing that quietly forgets.
+            CheckIn.reschedule(context)
         } catch (e: Exception) {
             // Nothing to recover — the reminders stay in the table and are
             // re-armed on the next launch.

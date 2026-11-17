@@ -112,7 +112,7 @@ Once running, speak to SENSEI and it will respond with a time-aware greeting.
 
 ## 📱 SENSEI on the phone
 
-A native Android app (`android/`, current build **0.27.0**) that thinks and
+A native Android app (`android/`, current build **0.29.0**) that thinks and
 speaks on the phone, and borrows the laptop's tools when the laptop is there.
 
 | | |
@@ -235,7 +235,7 @@ sensei/
 | **4 — Agentic Reasoning** | ✅ Complete (interruptions, tool chaining, proactive agent, quota guards, silent-reasoning scratchpad) |
 | **5 — Breadth** | 🚧 Partial — markets/GitHub/calendar breadth shipped (`tools/breadth.py`, `calendar_client.py`); personality tuning still to do |
 | **6 — Dashboard & Polish** | 🚧 In progress — HUD v1, standby + Caps Lock + wake-word listener, local traces all built; architecture diagram and demo video still to do |
-| **7 — Phone app** | ✅ Built — own brain on three free providers, 26 phone tools, full laptop relay, shared memory, reminders, voices (v0.27.0) |
+| **7 — Phone app** | ✅ Built — own brain on three free providers, 26 phone tools, full laptop relay, shared memory, reminders, voices (v0.29.0) |
 
 Open work, in order of value: a trained "SENSEI" wake-word model (the only
 missing piece of standby), deterministic in-app automation recipes, and test

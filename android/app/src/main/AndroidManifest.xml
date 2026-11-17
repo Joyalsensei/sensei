@@ -87,6 +87,11 @@
             android:name=".control.BriefingReceiver"
             android:exported="false" />
 
+        <!-- The daily check-in: she asks the first question, once a day. -->
+        <receiver
+            android:name=".control.CheckInReceiver"
+            android:exported="false" />
+
         <!-- Alarms don't survive a reboot or an app update; this puts the
              stored reminders back so a reminder set yesterday still rings. -->
         <receiver

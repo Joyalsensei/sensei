@@ -39,6 +39,7 @@ import com.sensei.phone.brain.QuickActions
 import com.sensei.phone.brain.ToolRegistry
 import com.sensei.phone.databinding.ActivityMainBinding
 import com.sensei.phone.memory.MemoryStore
+import com.sensei.phone.control.CheckIn
 import com.sensei.phone.control.PhoneControls
 import com.sensei.phone.control.Search
 import com.sensei.phone.sync.RelayClient
@@ -541,6 +542,9 @@ class MainActivity : AppCompatActivity() {
         }
         val text = raw.trim()
         if (text.isEmpty()) return
+        // A real turn means the last check-in was seen, so "two ignored in a row"
+        // starts over and she'll ask again tomorrow.
+        CheckIn.answered(this)
 
         if (!hasProvider()) {
             appendLine("SENSEI", "I need an AI key first — tap Key.")

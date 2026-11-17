@@ -2,7 +2,7 @@
 
 A voice-activated personal AI assistant inspired by J.A.R.V.I.S./F.R.I.D.A.Y. from Iron Man. Built from scratch as a real engineering project.
 
-> **Doc status:** Updated 2026-11-17 to reflect the current code: voice ladder, Gemini quota guard, Groq STT guard, PocketTTS "jane", the HUD, standby/wake-word plumbing, and the Android phone app (0.27.0). Where this document and the code disagree, **the code is the source of truth**.
+> **Doc status:** Updated 2026-11-17 to reflect the current code: voice ladder, Gemini quota guard, Groq STT guard, PocketTTS "jane", the HUD, standby/wake-word plumbing, and the Android phone app (0.29.0). Where this document and the code disagree, **the code is the source of truth**.
 
 ---
 
@@ -36,7 +36,7 @@ SENSEI is not a chatbot with a microphone. It is a personal AI that operates lik
 | Memory — retrieval | **Keyword search** (no embeddings — deliberate, keeps RAM/CPU ~0 on this laptop) | `search_facts` + a small recent-facts digest injected into prompts |
 | Backend | **FastAPI** (already a transitive dep) | Dashboard backend + the token-guarded phone surface — built |
 | Frontend | **HTML/CSS/JS** (single page, WebSocket live events + 5s fallback poll) | Dark HUD with animated orb — built |
-| Phone app | **Kotlin / Android** — `SpeechRecognizer`, `TextToSpeech`, OkHttp, SQLite, no SDK-heavy deps | Own brain (Groq → Gemini → OpenRouter), 26 native tools, full laptop relay — built (v0.27.0) |
+| Phone app | **Kotlin / Android** — `SpeechRecognizer`, `TextToSpeech`, OkHttp, SQLite, no SDK-heavy deps | Own brain (Groq → Gemini → OpenRouter), 26 native tools, full laptop relay — built (v0.29.0) |
 | Phone transport | Tailscale tailnet → the dashboard's `/phone/*` endpoints, guarded by `SENSEI_PHONE_TOKEN` | Memory sync + laptop tool catalogue + relay |
 | Phone build | **GitHub Actions** (`android-apk` workflow) | This laptop has no Android SDK/JDK, so CI is the only compiler |
 | Package manager | **uv** | Fast modern Python package manager |
@@ -258,7 +258,7 @@ the dashboard bind `0.0.0.0` instead of localhost.
 - [ ] Clean GitHub README with architecture diagram + demo video — README is now current (2026-11-17); the diagram is ASCII and the demo video is not recorded
 - [ ] Automated tests — **none yet** (Python or Android). Every Android change is verified by compiling in CI and by hand on the device
 
-### Phase 7 — Phone App ✅ Built (v0.27.0)
+### Phase 7 — Phone App ✅ Built (v0.29.0)
 A native Android app (`android/`) where the phone is the brain, not a remote control.
 
 - **Own LLM chain:** Groq (fast) → Gemini (fallback) → OpenRouter (last, discovers
