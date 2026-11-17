@@ -171,12 +171,27 @@ class MainActivity : AppCompatActivity() {
                 side + bars.right,
                 bottom + maxOf(bars.bottom, ime.bottom),
             )
-            if (ime.bottom > 0) binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
+            // While the keyboard is up the orb is 88dp of screen nobody can use
+            // and the status line is a second row of the same. Both go, so the
+            // text field always ends up sitting directly on top of the keys —
+            // on a short screen the padding alone left the field stranded under
+            // the keyboard, and typing into an invisible box looks exactly like
+            // typing doing nothing.
+            val typing = ime.bottom > 0
+            binding.mic.visibility = if (typing) View.GONE else View.VISIBLE
+            binding.status.visibility = if (typing) View.GONE else View.VISIBLE
+            if (typing) binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
             insets
         }
+        // A listener installed after the first dispatch gets nothing until the
+        // next inset change, and "nothing" here is a header under the status bar
+        // and a text field under the keyboard.
+        ViewCompat.requestApplyInsets(binding.root)
         // Typing should keep the newest message in view, keyboard and all.
         binding.input.setOnFocusChangeListener { _, focused ->
-            if (focused) binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
+            if (focused) {
+                binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
+            }
         }
     }
 

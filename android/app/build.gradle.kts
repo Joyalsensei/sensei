@@ -14,8 +14,8 @@ android {
         // Bumped on every install-worthy change so the running copy is
         // identifiable: Settings -> Apps -> SENSEI shows this number, and the
         // app prints it on the first line of the transcript.
-        versionCode = 25
-        versionName = "0.25.0"
+        versionCode = 26
+        versionName = "0.26.0"
     }
 
     buildTypes {

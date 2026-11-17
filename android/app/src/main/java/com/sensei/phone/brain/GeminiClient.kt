@@ -64,6 +64,17 @@ class GeminiClient(private val apiKey: String) : LlmClient {
         system: String,
         contents: JSONArray,
         declarations: JSONArray,
+    ): ModelReply = try {
+        generateOnce(system, contents, declarations)
+    } catch (e: BrainException) {
+        if (!wantsSignature(e)) throw e
+        generateOnce(system, accepted(contents), declarations)
+    }
+
+    private suspend fun generateOnce(
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
     ): ModelReply = withContext(Dispatchers.IO) {
         val startedAt = System.nanoTime()
         val order = (listOfNotNull(preferred) + MODELS).distinct().filterNot { it in dead }
@@ -182,6 +193,20 @@ class GeminiClient(private val apiKey: String) : LlmClient {
         contents: JSONArray,
         declarations: JSONArray,
         onText: suspend (String) -> Unit,
+    ): ModelReply = try {
+        streamOnce(system, contents, declarations, onText)
+    } catch (e: BrainException) {
+        // Nothing has been spoken yet if the request was refused outright, so
+        // one retry without the offending turns is silent to the user.
+        if (!wantsSignature(e)) throw e
+        streamOnce(system, accepted(contents), declarations, onText)
+    }
+
+    private suspend fun streamOnce(
+        system: String,
+        contents: JSONArray,
+        declarations: JSONArray,
+        onText: suspend (String) -> Unit,
     ): ModelReply = withContext(Dispatchers.IO) {
         val startedAt = System.nanoTime()
         val order = (listOfNotNull(preferred) + MODELS).distinct().filterNot { it in dead }
@@ -250,6 +275,8 @@ class GeminiClient(private val apiKey: String) : LlmClient {
         val calls = mutableListOf<FunctionCall>()
         val parts = JSONArray()
         var emitted = false
+        /** The most recent signature seen, for a call that arrives without its own. */
+        var lastSignature: String? = null
 
         fun putTogether(): ModelReply {
             val all = JSONArray()
@@ -305,6 +332,12 @@ class GeminiClient(private val apiKey: String) : LlmClient {
 
                     for (i in 0 until chunk.length()) {
                         val part = chunk.optJSONObject(i) ?: continue
+                        // The signature can ride on the thought part that comes
+                        // just before the call, so it is read before anything
+                        // that skips the part.
+                        part.optString("thoughtSignature").takeIf { it.isNotEmpty() }?.let {
+                            lastSignature = it
+                        }
                         // Reasoning never gets read out loud.
                         if (part.optBoolean("thought")) continue
                         val piece = part.optString("text")
@@ -316,14 +349,21 @@ class GeminiClient(private val apiKey: String) : LlmClient {
                         part.optJSONObject("functionCall")?.let { call ->
                             val args = call.optJSONObject("args") ?: JSONObject()
                             calls += FunctionCall(call.optString("name"), args)
-                            parts.put(
-                                JSONObject().put(
-                                    "functionCall",
-                                    JSONObject()
-                                        .put("name", call.optString("name"))
-                                        .put("args", args),
-                                ),
+                            val echo = JSONObject().put(
+                                "functionCall",
+                                JSONObject()
+                                    .put("name", call.optString("name"))
+                                    .put("args", args),
                             )
+                            // Gemini 3 signs every function call and rejects the
+                            // next request outright if the signature isn't handed
+                            // back with it — "function call is missing a
+                            // thought_signature in functionCall parts" was this
+                            // exact line dropping it.
+                            (signatureOf(part, call) ?: lastSignature)?.let {
+                                echo.put("thoughtSignature", it)
+                            }
+                            parts.put(echo)
                         }
                     }
                 }
@@ -398,6 +438,70 @@ class GeminiClient(private val apiKey: String) : LlmClient {
             text = text.toString().trim().ifEmpty { null },
             functionCalls = calls,
         )
+    }
+
+    /**
+     * The signature Gemini puts on a function call, wherever it put it.
+     *
+     * The documented place is the part; some responses carry it inside the call.
+     * Missing it is not a cosmetic problem: the next request is refused, so both
+     * are checked.
+     */
+    private fun signatureOf(part: JSONObject, call: JSONObject): String? =
+        part.optString("thoughtSignature")
+            .ifEmpty { call.optString("thoughtSignature") }
+            .takeIf { it.isNotEmpty() }
+
+    private fun wantsSignature(e: BrainException): Boolean {
+        val text = e.message?.lowercase() ?: return false
+        return text.contains("thought_signature") || text.contains("thoughtsignature")
+    }
+
+    /**
+     * Drop the history that would make the request fail before it starts.
+     *
+     * A model turn whose function call has no signature is rejected by Gemini 3.
+     * That happens when the call came from another provider (Groq and OpenRouter
+     * sign nothing) or from a turn answered by this one before the signature was
+     * being echoed. The call and the results answering it are removed together —
+     * a functionResponse with no call before it is just as invalid.
+     */
+    private fun accepted(contents: JSONArray): JSONArray {
+        val out = JSONArray()
+        var droppedCall = false
+        for (index in 0 until contents.length()) {
+            val message = contents.optJSONObject(index) ?: continue
+            val parts = message.optJSONArray("parts") ?: JSONArray()
+            if (message.optString("role") == "model" && hasUnsignedCall(parts)) {
+                droppedCall = true
+                continue
+            }
+            if (droppedCall && onlyResults(parts)) {
+                droppedCall = false
+                continue
+            }
+            droppedCall = false
+            out.put(message)
+        }
+        return out
+    }
+
+    private fun hasUnsignedCall(parts: JSONArray): Boolean {
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            val call = part.optJSONObject("functionCall") ?: continue
+            if (signatureOf(part, call) == null) return true
+        }
+        return false
+    }
+
+    private fun onlyResults(parts: JSONArray): Boolean {
+        if (parts.length() == 0) return false
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: return false
+            if (part.optJSONObject("functionResponse") == null) return false
+        }
+        return true
     }
 
     private fun elapsedMs(startedAt: Long): Long = (System.nanoTime() - startedAt) / 1_000_000
