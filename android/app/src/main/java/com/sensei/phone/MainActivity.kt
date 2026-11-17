@@ -22,6 +22,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.sensei.phone.brain.Backend
@@ -107,6 +111,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        keepClearOfSystemBars()
 
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         memory = MemoryStore(this)
@@ -138,6 +143,43 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * Keep the screen out from under the status bar and the keyboard.
+     *
+     * Android 15 draws every app edge to edge whether it asked to or not, so
+     * the header was sitting behind the battery and clock — the Voice, Key and
+     * Sync buttons were physically there and impossible to press. The keyboard
+     * had the same problem from below: `adjustResize` does nothing once the app
+     * is drawing edge to edge, so the input row stayed hidden behind the keys.
+     * Padding the root by the real insets fixes both, and the IME inset is what
+     * lifts the text field when the keyboard opens.
+     */
+    private fun keepClearOfSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, binding.root).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+        val side = dp(18)
+        val bottom = dp(14)
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                side + bars.left,
+                dp(18) + bars.top,
+                side + bars.right,
+                bottom + maxOf(bars.bottom, ime.bottom),
+            )
+            if (ime.bottom > 0) binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
+            insets
+        }
+        // Typing should keep the newest message in view, keyboard and all.
+        binding.input.setOnFocusChangeListener { _, focused ->
+            if (focused) binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
+    /**
      * The permissions a spoken request would arrive too late for.
      *
      * Reminders are notifications (Android 13+ won't post one without the
@@ -164,8 +206,44 @@ class MainActivity : AppCompatActivity() {
         )) {
             if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) wanted += permission
         }
-        if (wanted.isEmpty()) return
-        requestPermissions(wanted.toTypedArray(), PERMISSION_REQUEST)
+        if (wanted.isNotEmpty()) requestPermissions(wanted.toTypedArray(), PERMISSION_REQUEST)
+        askForExactAlarms()
+    }
+
+    /**
+     * Exact alarms are a separate switch on Android 12+.
+     *
+     * Without it `setAlarmClock` throws, which is exactly what "Android blocked
+     * the reminder" was: no alarm, no notification, nothing to find. Android
+     * only grants this through its own settings screen, so it is offered once
+     * here and reminders still fire (a little late) if it's refused.
+     */
+    private fun askForExactAlarms() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val alarms = getSystemService(android.app.AlarmManager::class.java) ?: return
+        if (alarms.canScheduleExactAlarms()) return
+        if (prefs.getBoolean(KEY_ASKED_EXACT, false)) return
+        prefs.edit().putBoolean(KEY_ASKED_EXACT, true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("On-time reminders")
+            .setMessage(
+                "Android needs your permission to ring a reminder at the exact minute. " +
+                    "Without it, reminders can arrive a few minutes late.",
+            )
+            .setPositiveButton("Allow") { _, _ ->
+                try {
+                    startActivity(
+                        android.content.Intent(
+                            android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            android.net.Uri.parse("package:$packageName"),
+                        ),
+                    )
+                } catch (e: Exception) {
+                    toast("Open Settings › Apps › SENSEI › Alarms & reminders.")
+                }
+            }
+            .setNegativeButton("Later", null)
+            .show()
     }
 
     override fun onResume() {
@@ -845,6 +923,7 @@ class MainActivity : AppCompatActivity() {
         /** How many messages stay on screen. */
         const val MAX_BUBBLES = 80
 
+        const val KEY_ASKED_EXACT = "asked_exact_alarms"
         const val LISTEN_PULSE_MS = 620L
         const val THINK_PULSE_MS = 900L
     }

@@ -9,6 +9,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import com.sensei.phone.MainActivity
@@ -94,7 +95,10 @@ class Scheduler(private val context: Context, private val memory: MemoryStore) {
         val reminder = memory.addReminder(what, triggerAt)
         return try {
             arm(manager, reminder.id, what, triggerAt)
-            val promise = "I'll remind you ${relativeLabel(triggerAt)}: $what."
+            val late = if (exactAllowed(manager)) "" else
+                " I only have an approximate alarm though, so it may be a few minutes late " +
+                    "until you allow exact alarms in settings."
+            val promise = "I'll remind you ${relativeLabel(triggerAt)}: $what.$late"
             // Saying it is set and then staying silent is the worst outcome, so
             // a switch that would swallow the notification is reported here,
             // while the user is still looking at the phone.
@@ -189,11 +193,21 @@ class Scheduler(private val context: Context, private val memory: MemoryStore) {
     // ── Reminder plumbing ────────────────────────────────────────────────────
 
     private fun arm(manager: AlarmManager, id: Long, text: String, triggerAt: Long) {
-        manager.setAlarmClock(
-            AlarmManager.AlarmClockInfo(triggerAt, showIntent(id)),
-            alarmIntent(id, text),
-        )
+        val pending = alarmIntent(id, text)
+        if (exactAllowed(manager)) {
+            manager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showIntent(id)), pending)
+            return
+        }
+        // Android 12+ refuses the exact path outright without the user's grant,
+        // and that SecurityException is what read as "Android blocked the
+        // reminder" while nothing was scheduled at all. A reminder that may be a
+        // few minutes late is worth far more than one that never exists.
+        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
     }
+
+    /** Whether this phone lets us have a minute-precise alarm. */
+    private fun exactAllowed(manager: AlarmManager): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || manager.canScheduleExactAlarms()
 
     private fun disArm(manager: AlarmManager?, reminder: Reminder) {
         val pending = alarmIntent(reminder.id, reminder.text)

@@ -22,6 +22,11 @@
     <!-- Writing an event straight in, instead of opening the calendar editor
          and hoping the user taps save. Denied, she opens the editor and says so. -->
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <!-- Android 12+ makes exact alarms a per-app switch the user grants. Without
+         it setAlarmClock throws SecurityException, which the app reported as
+         "Android blocked the reminder" with nothing scheduled at all. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
     <!-- Android clears every alarm on reboot, so reminders have to be re-armed. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- The morning briefing speaks while the phone is asleep on a charger;

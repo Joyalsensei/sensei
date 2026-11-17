@@ -4,6 +4,7 @@
     android:layout_height="match_parent"
     android:background="#0B0B10"
     android:orientation="vertical"
+    android:clipToPadding="false"
     android:paddingStart="18dp"
     android:paddingTop="18dp"
     android:paddingEnd="18dp"
@@ -46,41 +47,41 @@
         <TextView
             android:id="@+id/voiceButton"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackground"
+            android:layout_height="44dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:gravity="center"
+            android:minWidth="48dp"
             android:paddingStart="10dp"
-            android:paddingTop="8dp"
             android:paddingEnd="10dp"
-            android:paddingBottom="8dp"
             android:text="Voice"
-            android:textColor="#9A9AB0"
-            android:textSize="12sp" />
+            android:textColor="#B8B8CC"
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/keyButton"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackground"
+            android:layout_height="44dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:gravity="center"
+            android:minWidth="48dp"
             android:paddingStart="10dp"
-            android:paddingTop="8dp"
             android:paddingEnd="10dp"
-            android:paddingBottom="8dp"
             android:text="Key"
-            android:textColor="#9A9AB0"
-            android:textSize="12sp" />
+            android:textColor="#B8B8CC"
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/syncButton"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackground"
+            android:layout_height="44dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:gravity="center"
+            android:minWidth="48dp"
             android:paddingStart="10dp"
-            android:paddingTop="8dp"
             android:paddingEnd="4dp"
-            android:paddingBottom="8dp"
             android:text="Sync"
-            android:textColor="#9A9AB0"
-            android:textSize="12sp" />
+            android:textColor="#B8B8CC"
+            android:textSize="13sp" />
     </LinearLayout>
 
     <View
@@ -144,6 +145,7 @@
             android:background="@drawable/bg_input"
             android:hint="Type to SENSEI"
             android:imeOptions="actionSend"
+            android:imeOptions="actionSend|flagNoExtractUi"
             android:inputType="textCapSentences"
             android:maxLines="3"
             android:paddingStart="16dp"
