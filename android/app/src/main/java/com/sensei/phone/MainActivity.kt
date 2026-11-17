@@ -33,6 +33,7 @@ import com.sensei.phone.brain.GeminiClient
 import com.sensei.phone.brain.GroqClient
 import com.sensei.phone.brain.LlmChain
 import com.sensei.phone.brain.LlmClient
+import com.sensei.phone.brain.OpenRouterClient
 import com.sensei.phone.brain.PhoneBrain
 import com.sensei.phone.brain.QuickActions
 import com.sensei.phone.brain.ToolRegistry
@@ -775,6 +776,9 @@ class MainActivity : AppCompatActivity() {
         // out for a few minutes instead of being retried every turn.
         for (key in keysIn(groqKey())) clients += GroqClient(key)
         for (key in keysIn(apiKey())) clients += GeminiClient(key)
+        // Last, so it only answers once the fast one and the fallback are both
+        // spent — but it is a real third tank rather than an error message.
+        for (key in keysIn(openRouterKey())) clients += OpenRouterClient(key)
         return if (clients.isEmpty()) {
             null
         } else {
@@ -796,7 +800,8 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun hasProvider(): Boolean = groqKey().isNotEmpty() || apiKey().isNotEmpty()
+    private fun hasProvider(): Boolean =
+        groqKey().isNotEmpty() || apiKey().isNotEmpty() || openRouterKey().isNotEmpty()
 
     private fun showKeyDialog() {
         // The field opens pre-filled, so select-all keeps a paste from
@@ -804,6 +809,14 @@ class MainActivity : AppCompatActivity() {
         val groqInput = EditText(this).apply {
             hint = "Groq keys (console.groq.com) — comma separated, tried first"
             setText(groqKey())
+            setSingleLine()
+            setSelectAllOnFocus(true)
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        val openRouterInput = EditText(this).apply {
+            hint = "OpenRouter keys (openrouter.ai) — comma separated, last resort"
+            setText(openRouterKey())
             setSingleLine()
             setSelectAllOnFocus(true)
             inputType = InputType.TYPE_CLASS_TEXT or
@@ -831,6 +844,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(pad, pad / 2, pad, 0)
             addView(groqInput)
             addView(geminiInput)
+            addView(openRouterInput)
             addView(searchInput)
         }
 
@@ -844,13 +858,17 @@ class MainActivity : AppCompatActivity() {
                     "gives her the better voice — tap Voice to pick one. All three stay " +
                     "on this phone.\n\nEach free tier is per key, so paste two or three " +
                     "comma-separated keys and the daily limits add up. A key that runs " +
-                    "out sits out for a few minutes instead of being retried on every turn.",
+                    "out sits out for a few minutes instead of being retried on every turn.\n\n" +
+                    "OpenRouter is the third tank: it asks the catalogue which models are free " +
+                    "right now and uses those, so it needs no model list from you — just a key " +
+                    "from openrouter.ai/keys.",
             )
             .setView(layout)
             .setPositiveButton("Save") { _, _ ->
                 prefs.edit()
                     .putString(KEY_GROQ_KEY, groqInput.text.toString().trim())
                     .putString(KEY_API_KEY, geminiInput.text.toString().trim())
+                    .putString(KEY_OPENROUTER_KEY, openRouterInput.text.toString().trim())
                     .putString(KEY_SEARCH_KEY, searchInput.text.toString().trim())
                     .apply()
                 rebuildBrain()
@@ -873,6 +891,9 @@ class MainActivity : AppCompatActivity() {
     private fun groqKey(): String = prefs.getString(KEY_GROQ_KEY, "").orEmpty().trim()
 
     private fun searchKey(): String = prefs.getString(KEY_SEARCH_KEY, "").orEmpty().trim()
+
+    private fun openRouterKey(): String =
+        prefs.getString(KEY_OPENROUTER_KEY, "").orEmpty().trim()
 
     private fun versionLabel(): String = try {
         packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
@@ -947,6 +968,7 @@ class MainActivity : AppCompatActivity() {
         const val PREFS = "sensei"
         const val KEY_API_KEY = "gemini_api_key"
         const val KEY_GROQ_KEY = "groq_api_key"
+        const val KEY_OPENROUTER_KEY = "openrouter_api_key"
         const val KEY_VOICE = "tts_voice"
         const val KEY_SEARCH_KEY = "search_api_key"
         const val KEY_PC_URL = "pc_url"
