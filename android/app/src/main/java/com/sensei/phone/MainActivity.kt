@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.sensei.phone.brain.Backend
 import com.sensei.phone.brain.GeminiClient
@@ -35,6 +36,7 @@ import com.sensei.phone.sync.SyncException
 import com.sensei.phone.voice.GeminiTts
 import com.sensei.phone.voice.PhoneVoice
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -67,6 +69,12 @@ class MainActivity : AppCompatActivity() {
     private var backendMode = Backend.PHONE
     /** Duration of the last turn, so "slow" can be attributed instead of guessed. */
     private var lastTurnMs = 0L
+
+    /** True while audio is actually coming out of the speaker. */
+    private var speakingNow = false
+
+    /** Set at the end of a turn: the mic reopens by itself for a follow-up. */
+    private var armsFollowUp = false
 
     /** How long the last turn took to say its first word. */
     private var lastFirstWordMs = 0L
@@ -266,7 +274,35 @@ class MainActivity : AppCompatActivity() {
             toast(message)
         }
         voice.onSpeakingChanged = { speaking ->
-            if (speaking) setStatus("Speaking…") else if (!busy) showReady()
+            speakingNow = speaking
+            if (speaking) {
+                setStatus("Speaking… · tap Stop to cut me off")
+            } else {
+                if (!busy) showReady()
+                maybeFollowUp()
+            }
+        }
+    }
+
+    /**
+     * Keep the conversation going without a tap.
+     *
+     * After she finishes answering, the mic opens again on its own for the
+     * obvious follow-up ("and tomorrow?"). It only re-arms once per turn, and
+     * only while the screen is actually in front of the user — a phone listening
+     * in someone's pocket is a battery drain and a privacy problem.
+     */
+    private fun maybeFollowUp() {
+        if (!armsFollowUp) return
+        armsFollowUp = false
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted || !hasProvider()) return
+        lifecycleScope.launch {
+            // A beat, so her last word isn't clipped by the mic opening.
+            delay(450)
+            if (!busy && !voice.isListening) voice.startListening()
         }
     }
 
@@ -277,7 +313,18 @@ class MainActivity : AppCompatActivity() {
                 showKeyDialog()
                 return@setOnClickListener
             }
-            if (voice.isListening) voice.stopListening() else requestMic()
+            when {
+                voice.isListening -> voice.stopListening()
+                // The fastest way to shut her up is the button that started it.
+                speakingNow -> {
+                    voice.stop()
+                    setStatus("Ready")
+                }
+                else -> {
+                    armsFollowUp = false
+                    requestMic()
+                }
+            }
         }
 
         binding.send.setOnClickListener { submitTyped() }
@@ -306,7 +353,9 @@ class MainActivity : AppCompatActivity() {
     private fun submitTyped() {
         val text = binding.input.text?.toString().orEmpty()
         binding.input.setText("")
-        send(text)
+        // Typed at a keyboard: don't grab the microphone afterwards, they are
+        // clearly not talking.
+        send(text, followUp = false)
     }
 
     private fun requestMic() {
@@ -315,7 +364,7 @@ class MainActivity : AppCompatActivity() {
         if (granted) voice.startListening() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    private fun send(raw: String) {
+    private fun send(raw: String, followUp: Boolean = true) {
         // Dropping the message silently made a slow turn look like a dead app.
         if (busy) {
             setStatus("Still answering the last one…")
@@ -363,6 +412,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     voice.speak(reply)
                 }
+                armsFollowUp = followUp
             } catch (e: Exception) {
                 stream?.finish()
                 lastTurnMs = System.currentTimeMillis() - startedAt
