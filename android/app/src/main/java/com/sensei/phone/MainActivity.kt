@@ -5,12 +5,15 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.text.InputType
-import android.text.method.ScrollingMovementMethod
+import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -83,7 +86,6 @@ class MainActivity : AppCompatActivity() {
     private var syncing = false
     private var lastSyncAt = 0L
     private var lastSyncError = ""
-    private val transcript = StringBuilder()
 
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -113,7 +115,6 @@ class MainActivity : AppCompatActivity() {
         voice.setPreferredVoice(prefs.getString(KEY_VOICE, null))
 
         binding.chip.text = backendMode.label
-        binding.transcript.movementMethod = ScrollingMovementMethod()
 
         wireVoice()
         wireButtons()
@@ -697,12 +698,49 @@ class MainActivity : AppCompatActivity() {
 
     private fun pcToken(): String = prefs.getString(KEY_PC_TOKEN, "").orEmpty().trim()
 
+    /**
+     * One message, as a bubble: hers on the left in the app's own colour, the
+     * user's on the right. A single joined block of text was hard to follow back
+     * through, which is the whole reason for the change.
+     */
     private fun appendLine(speaker: String, text: String) {
-        if (transcript.isNotEmpty()) transcript.append('\n')
-        transcript.append(speaker).append(": ").append(text)
-        binding.transcript.text = transcript.toString()
+        if (text.isBlank()) return
+        val fromUser = speaker == "You"
+        val bubble = TextView(this).apply {
+            setText(text)
+            textSize = 15.5f
+            setTextColor(Color.parseColor(if (fromUser) "#EDEDF2" else "#DEDEE8"))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = bubbleBackground(fromUser)
+            // A long answer still has to leave room for the other side.
+            maxWidth = (resources.displayMetrics.widthPixels * 0.82f).toInt()
+            setTextIsSelectable(true)
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (fromUser) Gravity.END else Gravity.START
+            setPadding(0, dp(4), 0, dp(4))
+            addView(bubble)
+        }
+        binding.messages.addView(row)
+        // The transcript is a conversation, not an archive: old turns are dropped
+        // so a long session doesn't grow the view tree without limit.
+        while (binding.messages.childCount > MAX_BUBBLES) {
+            binding.messages.removeViewAt(0)
+        }
         binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
     }
+
+    private fun bubbleBackground(fromUser: Boolean): GradientDrawable =
+        GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.parseColor(if (fromUser) "#2B2B47" else "#16161F"))
+            if (!fromUser) setStroke(dp(1), Color.parseColor("#23232E"))
+        }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
 
     private fun setStatus(text: String) {
         binding.status.text = text
@@ -729,5 +767,8 @@ class MainActivity : AppCompatActivity() {
         const val KEY_PC_TOKEN = "pc_token"
         // At most one sync a minute unless the user taps the button.
         const val SYNC_INTERVAL_MS = 60_000L
+
+        /** How many messages stay on screen. */
+        const val MAX_BUBBLES = 80
     }
 }
