@@ -191,7 +191,7 @@ uv run sensei-agent pair-code
 ```
 
 On the phone: the first transcript line prints the version (should read
-**v0.27.0**), the chip should turn `PC` after a sync, and the status line should
+**v0.29.0**), the chip should turn `PC` after a sync, and the status line should
 report the laptop's tool count.
 
 ---
