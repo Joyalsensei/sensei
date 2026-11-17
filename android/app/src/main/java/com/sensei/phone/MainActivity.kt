@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
@@ -79,6 +82,10 @@ class MainActivity : AppCompatActivity() {
     /** Set at the end of a turn: the mic reopens by itself for a follow-up. */
     private var armsFollowUp = false
 
+    /** The breathing animation on the mic, only one runs at a time. */
+    private var orbPulse: ObjectAnimator? = null
+    private var orbState = Orb.IDLE
+
     /** How long the last turn took to say its first word. */
     private var lastFirstWordMs = 0L
     private var brain: PhoneBrain? = null
@@ -118,6 +125,7 @@ class MainActivity : AppCompatActivity() {
 
         wireVoice()
         wireButtons()
+        setOrb(Orb.IDLE)
         rebuildBrain()
         askForPermissions()
 
@@ -267,7 +275,7 @@ class MainActivity : AppCompatActivity() {
             send(text)
         }
         voice.onListeningChanged = { listening ->
-            binding.mic.text = if (listening) "Stop" else "Talk"
+            setOrb(if (listening) Orb.LISTENING else Orb.IDLE)
             setStatus(if (listening) "Listening…" else "Ready")
         }
         voice.onError = { message ->
@@ -277,11 +285,75 @@ class MainActivity : AppCompatActivity() {
         voice.onSpeakingChanged = { speaking ->
             speakingNow = speaking
             if (speaking) {
+                setOrb(Orb.SPEAKING)
                 setStatus("Speaking… · tap Stop to cut me off")
             } else {
+                setOrb(Orb.IDLE)
                 if (!busy) showReady()
                 maybeFollowUp()
             }
+        }
+    }
+
+    /** What the mic is doing, so the orb can say it without words. */
+    private enum class Orb { IDLE, LISTENING, THINKING, SPEAKING }
+
+    /**
+     * Colour and movement for the mic: listening breathes outward, thinking
+     * pulses in place, speaking holds steady in its own colour.
+     *
+     * The animation is the point. "Is she listening?" was only answerable by
+     * reading a 12sp status line, and a still orb gives no clue that the phone
+     * is waiting for you to stop talking.
+     */
+    private fun setOrb(state: Orb) {
+        binding.mic.text = when (state) {
+            Orb.IDLE -> "Talk"
+            Orb.LISTENING -> "Stop"
+            Orb.THINKING -> "…"
+            Orb.SPEAKING -> "Stop"
+        }
+        binding.mic.background = orbBackground(state)
+        if (state == orbState && orbPulse?.isRunning == true) return
+        orbState = state
+
+        orbPulse?.cancel()
+        orbPulse = null
+        binding.mic.alpha = 1f
+        binding.mic.scaleX = 1f
+        binding.mic.scaleY = 1f
+
+        val pulse = when (state) {
+            // Listening grows and shrinks, the way a person leans in.
+            Orb.LISTENING -> ObjectAnimator.ofPropertyValuesHolder(
+                binding.mic,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.09f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.09f),
+            ).apply { duration = LISTEN_PULSE_MS }
+            // Thinking fades in place: no movement, just life.
+            Orb.THINKING -> ObjectAnimator.ofFloat(binding.mic, View.ALPHA, 1f, 0.55f)
+                .apply { duration = THINK_PULSE_MS }
+            Orb.IDLE, Orb.SPEAKING -> null
+        }
+        if (pulse != null) {
+            pulse.repeatMode = ValueAnimator.REVERSE
+            pulse.repeatCount = ValueAnimator.INFINITE
+            pulse.start()
+            orbPulse = pulse
+        }
+    }
+
+    private fun orbBackground(state: Orb): GradientDrawable {
+        val (fill, stroke) = when (state) {
+            Orb.IDLE -> "#35356B" to "#4B4B8F"
+            Orb.LISTENING -> "#1E5C4C" to "#35B894"
+            Orb.THINKING -> "#5E4A18" to "#C9A43A"
+            Orb.SPEAKING -> "#402F63" to "#8E6BFF"
+        }
+        return GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(fill))
+            setStroke(dp(1), Color.parseColor(stroke))
         }
     }
 
@@ -385,6 +457,7 @@ class MainActivity : AppCompatActivity() {
         busy = true
         if (voice.isListening) voice.stopListening()
         appendLine("You", text)
+        setOrb(Orb.THINKING)
         setStatus("Thinking…")
 
         lifecycleScope.launch {
@@ -421,6 +494,7 @@ class MainActivity : AppCompatActivity() {
                 showReady()
             } finally {
                 busy = false
+                if (!speakingNow) setOrb(Orb.IDLE)
                 // A turn may have saved a fact — ship it while the app is warm.
                 // Throttled, so this is at most one request a minute.
                 syncNow(force = false)
@@ -770,5 +844,8 @@ class MainActivity : AppCompatActivity() {
 
         /** How many messages stay on screen. */
         const val MAX_BUBBLES = 80
+
+        const val LISTEN_PULSE_MS = 620L
+        const val THINK_PULSE_MS = 900L
     }
 }
