@@ -180,18 +180,20 @@ class MainActivity : AppCompatActivity() {
             val typing = ime.bottom > 0
             binding.mic.visibility = if (typing) View.GONE else View.VISIBLE
             binding.status.visibility = if (typing) View.GONE else View.VISIBLE
-            if (typing) binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
+            if (typing) scrollToLatest()
             insets
         }
         // A listener installed after the first dispatch gets nothing until the
         // next inset change, and "nothing" here is a header under the status bar
         // and a text field under the keyboard.
         ViewCompat.requestApplyInsets(binding.root)
+        // The transcript is a scroller, not a control: it must never be able to
+        // take focus away from the text field.
+        binding.scroll.isFocusable = false
+        binding.scroll.isFocusableInTouchMode = false
         // Typing should keep the newest message in view, keyboard and all.
         binding.input.setOnFocusChangeListener { _, focused ->
-            if (focused) {
-                binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
-            }
+            if (focused) scrollToLatest()
         }
     }
 
@@ -951,7 +953,27 @@ class MainActivity : AppCompatActivity() {
         while (binding.messages.childCount > MAX_BUBBLES) {
             binding.messages.removeViewAt(0)
         }
-        binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
+        binding.scroll.post { scrollToLatest() }
+    }
+
+    /**
+     * Scroll the transcript to the newest message without moving focus.
+     *
+     * `fullScroll(View.FOCUS_DOWN)` was doing the typing bug all by itself: it
+     * runs `scrollAndFocus`, which looks for a focusable view in the bounds it is
+     * about to reveal and calls `requestFocus()` on it. The text field sits
+     * *outside* the scroller, so that search finds nothing, falls back to the
+     * ScrollView, and the ScrollView takes the focus the user just gave the text
+     * field. The keyboard stays open because the IME was never told to close, but
+     * its input connection is gone — every keystroke went nowhere, on a screen
+     * that looked perfectly normal. It fired on the keyboard opening, on tapping
+     * the field, and on every reply that arrived while the user was typing.
+     */
+    private fun scrollToLatest() {
+        binding.scroll.post {
+            // The content height after this frame's layout is the newest message.
+            binding.scroll.scrollTo(0, binding.messages.height)
+        }
     }
 
     private fun bubbleBackground(fromUser: Boolean): GradientDrawable =
