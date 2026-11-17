@@ -115,10 +115,12 @@ class PhoneBrain(
             "Things you remember about the user:\n" + facts.joinToString("\n") { "- $it" }
         }
         val reach = if (backend() == Backend.PC) {
-            "The user's Windows laptop is reachable right now. Anything that has to happen " +
-                "there — opening a tab, a web search in their desktop browser — is offered as " +
-                "a tool ending in _on_laptop: use it when they ask for something on the " +
-                "laptop or PC. Everything else still runs on this phone."
+            "The user's Windows laptop is reachable right now, and every tool in this " +
+                "request whose name starts with pc_ runs there: the full SENSEI tool set, " +
+                "including the desktop browser, notes, files, screenshots and the laptop's " +
+                "own memory. Prefer a pc_ tool when the user asks for something on the laptop " +
+                "or PC, or when only the laptop can do it. Everything without that prefix " +
+                "runs on this phone, which is faster and works when the laptop is asleep."
         } else {
             "This phone is on its own: the laptop isn't reachable, so never claim you opened " +
                 "a tab, took a screenshot or touched PC files. Say plainly that it needs the " +

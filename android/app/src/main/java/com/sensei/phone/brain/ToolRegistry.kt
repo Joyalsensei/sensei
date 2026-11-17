@@ -12,6 +12,7 @@ import com.sensei.phone.control.SelfCheck
 import com.sensei.phone.memory.MemoryStore
 import com.sensei.phone.sync.RelayClient
 import com.sensei.phone.sync.RelayException
+import com.sensei.phone.sync.RelayTool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -379,9 +380,48 @@ class ToolRegistry(
         ) { args ->
             info.deviceStatus(args.optString("topic"))
         },
-    ) + laptopTools()
+    )
 
-    fun toolsFor(backend: Backend): List<Tool> = tools.filter { tool ->
+    /**
+     * The laptop's own tools, fetched over the relay.
+     *
+     * Replaced wholesale on every successful sync: the laptop is the authority
+     * on what it can do, and a tool it no longer has must stop being offered
+     * rather than fail mid-turn.
+     */
+    @Volatile
+    private var laptopCatalogue: List<Tool> = emptyList()
+
+    fun laptopToolCount(): Int = laptopCatalogue.size
+
+    /**
+     * Take the laptop at its word.
+     *
+     * Names are prefixed `pc_` because the two machines genuinely have
+     * different tools with the same name — the phone's `search_web` searches
+     * from the phone, the laptop's opens a desktop browser. A prefix keeps them
+     * apart and tells the model where the work happens.
+     */
+    fun setLaptopCatalogue(items: List<RelayTool>) {
+        val relay = this.relay ?: return
+        laptopCatalogue = items.mapNotNull { item ->
+            val name = LAPTOP_PREFIX + item.name
+            if (name.length > MAX_TOOL_NAME) return@mapNotNull null
+            val description = item.description.take(MAX_LAPTOP_DESCRIPTION)
+            Tool(
+                name = name,
+                description = "Runs on the Windows laptop: " + description.ifBlank {
+                    item.name.replace('_', ' ')
+                },
+                scope = ToolScope.PC,
+                parameters = item.parameters,
+            ) { args ->
+                laptop(relay, item.name, args)
+            }
+        }
+    }
+
+    fun toolsFor(backend: Backend): List<Tool> = (tools + laptopCatalogue).filter { tool ->
         when (tool.scope) {
             ToolScope.BOTH -> true
             ToolScope.PHONE -> backend == Backend.PHONE
@@ -409,48 +449,6 @@ class ToolRegistry(
     /** Recent facts to put straight into the system prompt. */
     suspend fun recentFactsForPrompt(limit: Int): List<String> =
         withContext(Dispatchers.IO) { memory.recall("", limit) }
-
-    /**
-     * Actions only the laptop can do.
-     *
-     * They are [ToolScope.PC], so the model doesn't see them unless the laptop
-     * answered its health check — a capable model offered a dead tool will call
-     * it, promise the user a tab, and only then discover there is nothing there.
-     */
-    private fun laptopTools(): List<Tool> {
-        val relay = this.relay ?: return emptyList()
-        return listOf(
-            Tool(
-                name = "open_url_on_laptop",
-                description = "Open a link in the browser on the user's Windows laptop — not " +
-                    "on this phone. Use when they ask for something on the laptop or PC.",
-                scope = ToolScope.PC,
-                parameters = objectSchema("url" to "The link to open, e.g. https://youtube.com."),
-            ) { args ->
-                laptop(relay, "open_url", JSONObject().put("url", args.optString("url")))
-            },
-            Tool(
-                name = "search_web_on_laptop",
-                description = "Run a Google search in the browser on the user's Windows laptop.",
-                scope = ToolScope.PC,
-                parameters = objectSchema("query" to "What to search for."),
-            ) { args ->
-                laptop(relay, "search_web", JSONObject().put("query", args.optString("query")))
-            },
-            Tool(
-                name = "search_youtube_on_laptop",
-                description = "Run a YouTube search in the browser on the user's Windows laptop.",
-                scope = ToolScope.PC,
-                parameters = objectSchema("query" to "What to search for on YouTube."),
-            ) { args ->
-                laptop(
-                    relay,
-                    "search_youtube",
-                    JSONObject().put("query", args.optString("query")),
-                )
-            },
-        )
-    }
 
     /**
      * Launch an installed app by the name the user said.
@@ -517,6 +515,15 @@ class ToolRegistry(
         name.lowercase().filter { it.isLetterOrDigit() }
 
     private companion object {
+        /** Prefix that marks a laptop tool, and keeps it from shadowing ours. */
+        const val LAPTOP_PREFIX = "pc_"
+
+        /** Gemini caps a function name at 64 characters. */
+        const val MAX_TOOL_NAME = 64
+
+        /** Enough of the laptop's docstring to choose by, not the whole thing. */
+        const val MAX_LAPTOP_DESCRIPTION = 220
+
         /** Tools that already answer in the words she would say. */
         val SELF_SPEAKING = setOf(
             "call_contact",

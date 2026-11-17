@@ -12,6 +12,13 @@ import java.util.concurrent.TimeUnit
 /** The laptop was asked to do something and didn't. */
 class RelayException(message: String) : Exception(message)
 
+/** One laptop tool, as the laptop itself described it. */
+class RelayTool(
+    val name: String,
+    val description: String,
+    val parameters: JSONObject,
+)
+
 /**
  * The phone's half of the relay: ask the laptop to run one whitelisted action.
  *
@@ -44,6 +51,53 @@ class RelayClient(
             http.newCall(request).execute().use { response -> response.isSuccessful }
         } catch (e: Exception) {
             false
+        }
+    }
+
+    /**
+     * Everything the laptop can do, so the phone isn't a smaller SENSEI.
+     *
+     * The list comes from the laptop's own tool modules, which means the phone
+     * can run the same tools the desktop voice agent does — nothing here is a
+     * hand-written copy that can drift.
+     */
+    suspend fun tools(): List<RelayTool> = withContext(Dispatchers.IO) {
+        if (baseUrl.isEmpty() || token.isEmpty()) return@withContext emptyList()
+        val request = Request.Builder()
+            .url(endpoint("/phone/tools"))
+            .header(TOKEN_HEADER, token)
+            .build()
+
+        http.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = try {
+                    JSONObject(text).optString("detail")
+                } catch (e: Exception) {
+                    ""
+                }
+                throw RelayException(
+                    detail.ifBlank { "The laptop wouldn't list its tools (HTTP ${response.code})." },
+                )
+            }
+            val array = try {
+                JSONObject(text).optJSONArray("tools")
+            } catch (e: Exception) {
+                null
+            } ?: throw RelayException("The laptop sent a tool list I couldn't read.")
+
+            val tools = mutableListOf<RelayTool>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val name = item.optString("name").trim()
+                if (name.isEmpty()) continue
+                tools += RelayTool(
+                    name = name,
+                    description = item.optString("description").trim(),
+                    parameters = item.optJSONObject("parameters") ?: JSONObject(),
+                )
+            }
+            tools
         }
     }
 

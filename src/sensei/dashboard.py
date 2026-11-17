@@ -489,13 +489,32 @@ def phone_health(request: Request) -> dict[str, Any]:
     return {"ok": True, "name": "PC", "facts": count_facts()}
 
 
+@app.get("/phone/tools")
+async def phone_tool_catalog(request: Request) -> dict[str, Any]:
+    """The laptop's tool catalogue, so the phone can offer all of it.
+
+    Built by registering the real tool modules against a recorder, which is why
+    the phone can run the same tools the laptop's voice agent does instead of a
+    hand-kept subset that drifts out of date. Import failures are logged and
+    skipped in ``phone_tools``, so a broken optional module costs its own tools
+    and nothing else.
+    """
+    _require_phone(request)
+    try:
+        tools = await asyncio.to_thread(phone_tools.catalog)
+    except Exception as exc:  # never a 500 page: the phone shows this sentence
+        logger.warning("Phone tool catalogue failed: %s", exc)
+        raise HTTPException(status_code=503, detail=f"Couldn't read the laptop's tools: {exc}")
+    return {"ok": True, "count": len(tools), "tools": tools}
+
+
 @app.post("/phone/tool")
 async def phone_tool(request: Request) -> dict[str, Any]:
-    """Run one whitelisted laptop action for the phone — the relay's PC half.
+    """Run one laptop tool for the phone — the relay's PC half.
 
-    Body: ``{"tool": "open_url", "args": {"url": ...}}``. The phone names an
-    action from a fixed list rather than sending a command, and only http(s)
-    links are accepted, so this can't be turned into a remote shell.
+    Body: ``{"tool": "get_local_time", "args": {...}}``. The phone names a tool
+    from the catalogue above rather than sending a command, so this can't be
+    turned into a remote shell; a leaked token buys a copy of SENSEI.
     """
     _require_phone(request)
     try:

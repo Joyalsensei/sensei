@@ -627,13 +627,19 @@ class MainActivity : AppCompatActivity() {
                     memory.mergePulled(result.facts)  // PC list is canonical
                 }
                 lastSyncError = ""
+                // The laptop lists its tools, so the phone offers all of them —
+                // fetched before the mode flips, or the first PC turn would be
+                // offered nothing but the phone's own tools.
+                loadLaptopCatalogue()
                 // The sync answering means the laptop is there, which is what
                 // decides whether the laptop-only tools exist this turn.
                 setBackendMode(Backend.PC)
                 if (!busy) {
+                    val pcTools = registry.laptopToolCount()
                     setStatus(
                         "Synced with laptop — ${sent.size} sent, " +
-                            "${memory.countMemories()} facts known ($mirrored from laptop)",
+                            "${memory.countMemories()} facts known ($mirrored from laptop)" +
+                            if (pcTools > 0) ", $pcTools laptop tools" else "",
                     )
                 }
             } catch (e: Exception) {
@@ -647,6 +653,22 @@ class MainActivity : AppCompatActivity() {
                 updateSyncButton()
             }
         }
+    }
+
+    /**
+     * Ask the laptop what it can do and register all of it.
+     *
+     * A failure keeps the previous list: a laptop that dropped off the tailnet
+     * for one heartbeat hasn't actually lost its tools, and emptying them would
+     * make the next PC turn useless.
+     */
+    private suspend fun loadLaptopCatalogue() {
+        val items = try {
+            relay.tools()
+        } catch (e: Exception) {
+            return
+        }
+        registry.setLaptopCatalogue(items)
     }
 
     /**
