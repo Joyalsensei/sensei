@@ -1,69 +1,121 @@
-# SENSEI phone app (Phase 2)
+# SENSEI phone app
 
-A single-screen Android app that runs SENSEI's brain **on the phone**.
+One screen, one brain. The phone thinks, speaks and acts on its own — and when
+the laptop is reachable it also drives every laptop tool.
 
 ```
-mic → Android STT → text → Gemini (function calling) → text → Android TTS → speaker
-                                    ↕
-                        local SQLite memory + outbox
+mic → Android STT → text → LLM chain (Groq → Gemini → OpenRouter) → text → speech → speaker
+                                    ↕                ↕
+                       phone tools (26)        pc_ tools (all 63, relayed)
 ```
 
 Only text goes to the network. Speech recognition and synthesis are Android's
-own, so no audio is shipped anywhere and no LiveKit minutes are used in this
-mode.
+own, so no audio leaves the phone.
 
-## What works in this build
+Current build: **0.27.0** (`versionCode` 27, `app/build.gradle.kts`).
 
-- Tap **Talk**, speak, and get a spoken reply (Android STT/TTS).
-- Type instead if you prefer; the transcript keeps the conversation.
-- Gemini function calling with a **tagged tool registry** (`pc` / `phone` /
-  `both`). Only tools reachable on the active backend are sent to the model,
-  so it can't call something that doesn't exist.
-- Tools included now: `remember_fact`, `recall_facts`, `get_current_time`.
-- Local SQLite memory, with every write also appended to an **outbox** journal
-  for Phase 5's PC sync. Nothing is lost before sync exists.
-- The `PHONE` chip shows which brain answered. It is always `PHONE` in this
-  phase — the PC relay is Phase 5.
+## What works
 
-## What deliberately does not work yet
+- **Talk or type.** Bubbles keep the conversation; the orb shows state by
+  colour and movement — idle, listening (green, breathing), thinking (amber),
+  speaking (violet).
+- **Three free providers, in order.** Groq first (fastest), Gemini as the
+  fallback, OpenRouter last (it asks the catalogue which models are free and
+  tool-capable right now, so no model list to maintain). Every field takes
+  comma-separated keys: each free tier is per key, so two keys double the cap.
+  A spent key sits out for three minutes instead of being retried every turn.
+- **26 phone tools** — memory, notes, timers, alarms, reminders, calendar
+  (read + add), volume, media, flashlight, app launch, contacts/dial, settings,
+  weather, web search, directions, device status, morning briefing.
+- **Every laptop tool.** While the laptop answers, the phone offers the whole
+  laptop catalogue with a `pc_` prefix (the prefix matters: the phone's
+  `search_web` searches from the phone, the laptop's opens a desktop browser).
+  Twelve common ones ride in every prompt; `pc_find_tools` finds the rest on
+  demand, which cut the prompt from 20.6 KB to 2.5 KB per turn.
+- **Memory shared both ways.** Facts saved on the phone push to the laptop and
+  the laptop's facts pull down, throttled to once a minute and never blocking a
+  turn. Nothing is lost while the laptop is asleep: writes go to an outbox.
+- **Reminders that actually ring.** Exact alarms where Android allows it, a
+  seeded inexact fallback where it doesn't, re-armed after reboot and after an
+  app update.
+- **Voice choice.** Pick one of Gemini's voices (needs a Gemini key and data)
+  or any voice on the phone, including one from another installed speech
+  engine (Voice → "Speech engine…").
 
-- **No PC control.** Desktop tools physically do not exist on the phone, and
-  relay isn't wired. Ask for "open VS Code" and she says the PC is needed.
-- **No assistant role / long-press gesture** (Phase 3).
-- **No phone tools** like call/SMS/alarm/open-app (Phase 4).
-- **No memory sync** back to the PC (Phase 5).
-- Speech recognition needs the Google speech service and a network connection.
+## Setup
 
-## Build and install (no Android SDK needed here)
+1. **Laptop side.** Put a shared secret in `.env` on the PC:
 
-The APK is built by GitHub Actions — this machine has no Android SDK/JDK/adb
-and too little RAM for Android Studio.
+   ```
+   SENSEI_PHONE_TOKEN=some-long-random-string
+   ```
 
-1. Push the repo to GitHub (free).
-2. The `android-apk` workflow runs on any push that touches `android/**`, or
-   start it manually from **Actions → android-apk → Run workflow**.
-3. Open the run → download the **sensei-debug-apk** artifact.
-4. On the phone: allow installing unknown apps, install `app-debug.apk`.
-5. Launch SENSEI → tap **Key** → paste a free-tier Gemini API key from Google
-   AI Studio → tap **Talk**.
+   Without it the phone surface is closed (503) and the dashboard binds
+   localhost only; with it the dashboard binds `0.0.0.0` so the phone can reach
+   it over the tailnet.
+2. **Start the laptop.** `sensei-agent console` (or `standby`). The relay
+   endpoints only exist in a dashboard that is actually running the current
+   code — an old process left over from a previous session will 404.
+3. **Install the APK** (below), launch, tap **Key** and paste at least one key
+   — Groq from console.groq.com, Gemini from Google AI Studio, OpenRouter from
+   openrouter.ai/keys. One is enough; three is a lot of headroom.
+4. **Tap Sync** (or long-press it) and enter the laptop's Tailscale address
+   (`100.x.y.z` or its MagicDNS machine name) plus that same
+   `SENSEI_PHONE_TOKEN`. The chip flips to `PC` and the status line reports how
+   many laptop tools came back.
 
-If the build fails, copy the failing task and error lines from the Actions log
-— that log is the only compiler available for this project right now.
+## Build and install (no Android SDK here)
+
+This machine has no Android SDK/JDK, so the APK is built by GitHub Actions.
+
+1. Push the repo (any push touching `android/**`), or run **Actions →
+   android-apk → Run workflow** manually.
+2. Open the run → download the **sensei-debug-apk** artifact.
+3. On the phone: allow installing unknown apps, install `app-debug.apk` over
+   the previous copy.
+4. Launch it: the first transcript line prints the version. If that number is
+   not the build you just downloaded, the install didn't take.
+
+The Actions log is the only compiler this project has — if a build fails, the
+failing task and `e:` lines are the whole error report.
+
+## Limits worth knowing
+
+- **Speech recognition needs the network** (Google's speech service). Typing and
+  the phone's own tools work offline; thinking needs a network and a key.
+- **Free tiers are per key, per model.** When every provider is spent she says
+  so plainly instead of pretending.
+- **The laptop must be awake** and running the current dashboard for `pc_`
+  tools and sync. Asleep, the phone is on its own — she says so rather than
+  claiming she opened something.
+- **No automated tests.** Every Android fix is reasoned from source and
+  verified by compiling; behaviour is confirmed on the device by hand.
 
 ## Where things live
 
 | File | Purpose |
 |---|---|
-| `MainActivity.kt` | Screen, permissions, turn flow |
-| `brain/PhoneBrain.kt` | Agent loop, history, system prompt |
-| `brain/GeminiClient.kt` | `generateContent` + function calling over REST |
-| `brain/ToolRegistry.kt` | Tool definitions, `pc`/`phone`/`both` filtering |
-| `brain/Backend.kt` | `PC` / `PHONE` enum used by the chip and filtering |
+| `MainActivity.kt` | Screen, insets, permissions, turn flow, relay + sync, bubbles, orb |
+| `brain/PhoneBrain.kt` | Agent loop, history trimming, system prompt |
+| `brain/LlmClient.kt` | Provider interface + `LlmChain` (order, cooldown on spent keys) |
+| `brain/OpenAiCompatClient.kt` | Shared OpenAI-compatible transport (Groq, OpenRouter) |
+| `brain/GeminiClient.kt` | Gemini REST: streaming, function calling, `thoughtSignature` echo |
+| `brain/OpenRouterClient.kt` | Free tool-capable model discovery from the live catalogue |
+| `brain/ToolRegistry.kt` | Phone tools, `pc_` remote tools, lazy catalogue + finder |
+| `brain/PhoneBrain` / `Backend.kt` | `PC` / `PHONE` mode used by the chip and filtering |
+| `control/` | Reminders, alarms, calendar, briefing, search, phone controls |
 | `memory/MemoryStore.kt` | SQLite memories + append-only outbox |
-| `voice/PhoneVoice.kt` | Android `SpeechRecognizer` + `TextToSpeech` |
+| `sync/` | `SyncClient` (memory) and `RelayClient` (laptop tools) |
+| `voice/` | Android STT/TTS, Gemini TTS voices, speech planning |
 
-## Changing the model
+## Changing models
 
-`GeminiClient.MODELS` is an ordered fallback list (`gemini-2.5-flash`, then
-`gemini-2.0-flash`). 404/429/5xx moves to the next model instead of failing the
-turn. Edit that list to pin a different model.
+- **Groq:** `brain/GroqClient.kt` — `GROQ_MODELS`.
+- **Gemini:** `brain/GeminiClient.kt` — `MODELS`. Keep only models proven to
+  reply: one that accepts a request and then says nothing makes the app look
+  frozen.
+- **OpenRouter:** nothing to edit. It discovers free, tool-capable models at
+  runtime and caches the list for ten minutes.
+
+404/429/5xx moves to the next model or the next provider instead of failing the
+turn; 404s are parked for the session.

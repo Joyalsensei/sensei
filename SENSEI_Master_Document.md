@@ -2,7 +2,7 @@
 
 A voice-activated personal AI assistant inspired by J.A.R.V.I.S./F.R.I.D.A.Y. from Iron Man. Built from scratch as a real engineering project.
 
-> **Doc status:** Updated to reflect the current code (voice ladder, Gemini quota guard, Groq STT guard, PocketTTS "jane"). Where this document and the code disagree, **the code is the source of truth**.
+> **Doc status:** Updated 2026-11-17 to reflect the current code: voice ladder, Gemini quota guard, Groq STT guard, PocketTTS "jane", the HUD, standby/wake-word plumbing, and the Android phone app (0.27.0). Where this document and the code disagree, **the code is the source of truth**.
 
 ---
 
@@ -17,6 +17,7 @@ SENSEI is not a chatbot with a microphone. It is a personal AI that operates lik
 - It speaks up on its own ("Your meeting is in 10 minutes")
 - A dark web dashboard with an animated orb shows what it's thinking in real time
 - You say "Hey SENSEI" and it wakes up
+- It is in your pocket too, with the same memory and the same tools
 
 ---
 
@@ -30,11 +31,14 @@ SENSEI is not a chatbot with a microphone. It is a personal AI that operates lik
 | LLM Brain | **Gemini** (Antigravity free tier) — gemini-3.6-flash + 5 fallback models + **Groq Llama 3.1 8B** cross-provider fallback | Primary LLM; `QuotaGuardLLM` auto-rotates through the Gemini chain on 429/404/504, parks dead/daily-quota models; falls back to Groq when all Gemini models are cooling (30 RPM free, same key as STT, zero hardware impact) |
 | TTS | **PocketTTS (local "jane")** — primary when `SENSEI_TTS_ENGINE=pocket`; otherwise **EdgeTTS** cloud voice | Warm, custom, human-like voice |
 | TTS ladder | **EdgeTTS → ElevenLabs → Kokoro → SAPI5 (pyttsx3)** | Auto-fallback so SENSEI never goes silent; ElevenLabs tier is optional (skipped when no valid key) |
-| MCP Server | **FastMCP (Python)** | Backend tool server, ~46 tools; auto-starts in-process if not already running on port 8000 |
+| MCP Server | **FastMCP (Python)** | Backend tool server, 63 tools; auto-starts in-process if not already running on port 8000 |
 | Memory — storage | **SQLite** (stdlib `sqlite3`) | `Documents/sensei_notes/sensei_memory.db` — conversation log + durable facts (Phase 3 built) |
 | Memory — retrieval | **Keyword search** (no embeddings — deliberate, keeps RAM/CPU ~0 on this laptop) | `search_facts` + a small recent-facts digest injected into prompts |
-| Backend | **FastAPI** (already a transitive dep) | Dashboard backend — built (v1) |
-| Frontend | **HTML/CSS/JS** (single page, WebSocket live events + 5s fallback poll) | Dark HUD with animated orb — built (v1) |
+| Backend | **FastAPI** (already a transitive dep) | Dashboard backend + the token-guarded phone surface — built |
+| Frontend | **HTML/CSS/JS** (single page, WebSocket live events + 5s fallback poll) | Dark HUD with animated orb — built |
+| Phone app | **Kotlin / Android** — `SpeechRecognizer`, `TextToSpeech`, OkHttp, SQLite, no SDK-heavy deps | Own brain (Groq → Gemini → OpenRouter), 26 native tools, full laptop relay — built (v0.27.0) |
+| Phone transport | Tailscale tailnet → the dashboard's `/phone/*` endpoints, guarded by `SENSEI_PHONE_TOKEN` | Memory sync + laptop tool catalogue + relay |
+| Phone build | **GitHub Actions** (`android-apk` workflow) | This laptop has no Android SDK/JDK, so CI is the only compiler |
 | Package manager | **uv** | Fast modern Python package manager |
 
 ---
@@ -78,7 +82,7 @@ RESPONSE PROCESSOR
     │                    │
     ▼                    ▼
 TTS VOICE LADDER      TOOL EXECUTION (FastMCP via MCPToolset)
-  PocketTTS "jane"      ~40 tools across 8 tiers:
+  PocketTTS "jane"      63 tools across the tool modules:
   or EdgeTTS            - 🌐 Location & Time
     │  └→ ElevenLabs    - 🌍 Browser & Web
     │  └→ Kokoro        - 🌤 Weather & Finance
@@ -87,6 +91,7 @@ TTS VOICE LADDER      TOOL EXECUTION (FastMCP via MCPToolset)
 Audio → LiveKit →       - ⚡ Power User & Apps
 YOUR SPEAKERS           - 🎮 Media & Window Control
                         - 🧰 Productivity (notes, timers, reminders, passwords)
+                        - 📅 Calendar, 📚 Skills, ⏰ Scheduler, 🧠 Memory
     ▼
 [If browser tabs were opened]
   → 1.5s delay before mic reactivates
@@ -98,7 +103,8 @@ PARALLEL — PROACTIVE AGENT (background)
 
 BUILT — PARALLEL / OPTIONAL
   - Memory system (SQLite conversation log + keyword fact recall) — Phase 3
-  - Dashboard (FastAPI + single-page HUD; run on demand: `sensei-agent dashboard`)
+  - Dashboard (FastAPI + single-page HUD; `sensei-agent dashboard`)
+  - Traces (per-turn latency, model and tool activity)
 
 BUILT — FRIDAY Steps 1+2 (see `FRIDAY_STEPS_1_2_DESIGN.md`)
   - `standby.py` — background standby at login (autostart VBS, pythonw headless):
@@ -109,9 +115,32 @@ BUILT — FRIDAY Steps 1+2 (see `FRIDAY_STEPS_1_2_DESIGN.md`)
     it exists (trained at the openWakeWord Colab) — until then Caps Lock works
     and wake-by-name is skipped gracefully.
   - Caps Lock = talk toggle; the key LED is the listening indicator.
+
+PARALLEL — THE PHONE (Phase 7, built)
+  Android mic → Android STT → text
+        │
+        ▼
+  LLM chain: Groq → Gemini → OpenRouter  (multi-key, 3-min cooldown per spent key)
+        │                                  → 26 phone tools, run locally
+        │                                  → pc_* tools, relayed to the laptop
+        ▼
+  Android TTS / Gemini voices → speaker
+
+  Laptop reachable? (a successful memory sync is the proof)
+    yes → /phone/tools returns all 63 laptop tools; 12 ride in every prompt,
+          pc_find_tools discovers the rest on demand
+    no  → the phone stays on its own and says so instead of pretending
 ```
 
 **Communication:** MCP Server ↔ Voice Agent over SSE (in-process auto-start). Dashboard reads the same memory DB read-only (plus psutil) and streams live events (state / conversation / memory / system) to the page over a WebSocket; a 5s HTTP poll of `/api/state` remains only as a fallback for standalone HUDs watching a separate agent process.
+
+**Phone communication:** the same FastAPI app serves `/phone/health`, `/phone/tools`
+(the laptop's tool catalogue, built by registering the real tool modules against a
+recorder so the phone runs the same tools rather than a hand-kept copy),
+`/phone/tool` (one relayed call), `/phone/turn` (a finished-turn report for the
+HUD) and `/phone/sync` (facts both ways). Every one of them requires the
+`x-sensei-token` header to match `SENSEI_PHONE_TOKEN`; unset means the surface is
+closed. Setting it also makes the dashboard bind `0.0.0.0` instead of localhost.
 
 ---
 
@@ -135,7 +164,7 @@ BUILT — FRIDAY Steps 1+2 (see `FRIDAY_STEPS_1_2_DESIGN.md`)
 
 ### Phase 2 — SENSEI Does Things (Tools) ✅
 
-**~46 tools across 8 tiers**, implemented in `src/sensei/tools/` and exposed via MCPToolset:
+**63 tools** in `src/sensei/tools/`, exposed via MCPToolset. The tiers:
 
 #### 🌐 Location & Time
 - `detect_my_location` — geolocate via IP (with `SENSEI_DEFAULT_LOCATION` override)
@@ -185,8 +214,15 @@ BUILT — FRIDAY Steps 1+2 (see `FRIDAY_STEPS_1_2_DESIGN.md`)
 - `show_desktop` — Win+D
 - `snap_window` — Win+Left/Right
 
-#### 🧰 Productivity (newer additions)
+#### 🧰 Productivity
 - `set_reminder` / `list_reminders` / `delete_reminder` — persistent reminders (JSON store, auto-announced by the proactive agent)
+
+#### 📅 Calendar, 📚 Skills, ⏰ Scheduler, 🧠 Memory, 🧭 Breadth
+- Google Calendar read/create (`tools/calendar.py`, `calendar_client.py` OAuth)
+- `SKILL.md` procedures, loaded on demand (`skills.py`)
+- Cron / interval / once tasks (`scheduler.py`)
+- Store / search / list memory, compaction (`tools/memory.py`, `memory_store.py`)
+- Market summaries, GitHub activity, world/health data (`tools/breadth.py`)
 
 **Done:** "what's happening in the world" → SENSEI fetches news AND opens tabs, checks weather, stock prices, and more.
 
@@ -204,15 +240,47 @@ BUILT — FRIDAY Steps 1+2 (see `FRIDAY_STEPS_1_2_DESIGN.md`)
 - [x] **Internal scratchpad for silent reasoning — built 2026-08-14**: native Gemini thinking (`thinking_config` → `thinking_level`) wired through `QuotaGuardLLM`; level via `SENSEI_THINKING_LEVEL` (default `minimal`, empty/`off` disables). The google plugin streams thinking parts and drops them before they reach the spoken stream — reasoning is invisible by design (no prompt hacks, no text-stripping, no TTS leaks). Only applied to Gemini-3 models; `gemini-flash-latest` keeps default behaviour (the plugin rejects `thinking_level` for non-Gemini-3). Live-probed OK on `gemini-3-flash-preview`: bare answer returned, reasoning hidden. **Optional HUD visibility**: the dashboard's "Show reasoning" panel streams the thought parts live while she thinks (opt-in, never stored — `_ThinkingGoogleLLM`/`_thought_capture` in `llm_guard.py`).
 - [x] Rate-limit fallback logic — **implemented** (`llm_guard.py` QuotaGuardLLM + `stt_guard.py` FallbackSTT): model chains rotate on 429, dead/404 and daily-quota-exhausted models are parked, and models come back when their per-minute window resets
 
-### Phase 5 — Breadth (Global Analysis Layer) 🔜 Planned
-- Markets/trading data, GitHub activity, calendar awareness
-- Personality tuning for warmth and adaptiveness
+### Phase 5 — Breadth (Global Analysis Layer) 🚧 Partial
+- [x] Markets/trading data — `tools/breadth.py` (quotes, market summary, cached GitHub-facing calls)
+- [x] GitHub activity — `tools/breadth.py`
+- [x] Calendar awareness — Google Calendar tools + ambient "your meeting starts in 10 minutes" nudge
+- [ ] Personality tuning for warmth and adaptiveness — **open**. The persona lives in `voice_agent.py`'s system prompt; making it adaptive (time of day, mood, how much the user is talking) is still to do.
+- [ ] Semantic memory recall — deliberately deferred (see Phase 3)
 
 ### Phase 6 — Polish & Resume-Ready 🚧 In progress
-- Web dashboard with dark theme and animated orb — **built (v1)**: `sensei-agent dashboard` → http://127.0.0.1:8090 (conversation + memory + system panels, live WebSocket events, read-only)
-- FRIDAY Steps 1+2 — background SENSEI + wake word — **built (v1)**: `standby.py` (modes ambient/session/quiet, Caps Lock talk-toggle w/ LED, agent spawn/kill, mic handoff) + `wake_word.py` (openWakeWord "SENSEI" listener, model from `models/sensei.onnx` / `SENSEI_WAKE_MODEL` — trained at the openWakeWord Colab) + standby autostart replaces the HUD-only one. Agent sessions self-end after `SENSEI_SESSION_IDLE_MINUTES` of silence.
-- Clean GitHub README with architecture diagram + demo video
-- Demo video for portfolio/recruiters
+- [x] Web dashboard with dark theme and animated orb — **built**: `sensei-agent dashboard` → http://127.0.0.1:8090 (conversation, memory, system, calendar, agenda panels, live WebSocket events, read-only)
+- [x] FRIDAY Steps 1+2 — background SENSEI + wake word — **built**: `standby.py` (modes ambient/session/quiet, Caps Lock talk-toggle w/ LED, agent spawn/kill, mic handoff, singleton pid lock, idle watchdog) + `wake_word.py` (openWakeWord "SENSEI" listener, model from `models/sensei.onnx` / `SENSEI_WAKE_MODEL`). The listener is wired and degrades gracefully; **the custom model itself is still the one open item** — a ~1 h openWakeWord Colab job (`examples/record_wake_samples.py` prepares the samples)
+- [x] Local traces — `/api/traces`, per-turn latency/model/tool activity
+- [x] Phone app — see Phase 7
+- [ ] Clean GitHub README with architecture diagram + demo video — README is now current (2026-11-17); the diagram is ASCII and the demo video is not recorded
+- [ ] Automated tests — **none yet** (Python or Android). Every Android change is verified by compiling in CI and by hand on the device
+
+### Phase 7 — Phone App ✅ Built (v0.27.0)
+A native Android app (`android/`) where the phone is the brain, not a remote control.
+
+- **Own LLM chain:** Groq (fast) → Gemini (fallback) → OpenRouter (last, discovers
+  free tool-capable models at runtime). Comma-separated keys per field; a spent
+  key cools down for three minutes.
+- **26 phone tools:** memory, notes, timers, alarms, reminders, calendar (read +
+  add), volume, media, flashlight, app launch, contacts/dial, settings, weather,
+  web search, directions, device status, morning briefing.
+- **The whole laptop, when it's there:** the laptop publishes its catalogue on
+  `/phone/tools`; the phone registers all 63 as `pc_*` (the prefix keeps the
+  phone's `search_web` from being shadowed by the laptop's browser version) and
+  calls them through `/phone/tool`. Twelve common tools ride in every prompt and
+  `pc_find_tools` finds the rest by description — 20.6 KB → 2.5 KB per turn.
+- **One memory:** `/phone/sync` pushes the phone's outbox and pulls the laptop's
+  facts, throttled to once a minute and never blocking a turn.
+- **Reminders that ring:** exact alarms where Android allows them, an inexact
+  fallback where it doesn't ("may be a few minutes late" rather than a lie),
+  re-armed on boot and after an app update.
+- **UI:** bubble transcript, orb states (idle / listening / thinking / speaking),
+  edge-to-edge-safe layout with 44dp header buttons, keyboard-aware insets.
+- **Voices:** Android STT/TTS by default, Gemini voices with a Gemini key, and any
+  installed speech engine (Kokoro / Piper / sherpa-onnx apps) selectable.
+- **Known limits:** speech recognition needs the network and Google's service;
+  free tiers are per key per model; the laptop must be awake and running the
+  current dashboard for `pc_*` and sync; **no automated tests**.
 
 ---
 
@@ -228,13 +296,20 @@ BUILT — FRIDAY Steps 1+2 (see `FRIDAY_STEPS_1_2_DESIGN.md`)
 | `src/sensei/tts_engine.py` | Local PocketTTS engine (voice "jane"), anti-stutter streaming |
 | `src/sensei/memory_store.py` | SQLite memory store — conversation log + durable facts (Phase 3) |
 | `src/sensei/tools/memory.py` | Memory MCP tools — store / search / list / clear |
-| `src/sensei/dashboard.py` | Local web HUD — conversation, memory, system stats (Phase 6 v1) |
+| `src/sensei/dashboard.py` | Local web HUD + the token-guarded `/phone/*` surface |
+| `src/sensei/phone_tools.py` | The laptop's tool catalogue for the phone (`_Recorder`, `catalog()`, `run()`) |
+| `src/sensei/room_token.py` | LiveKit join token for the phone app |
 | `src/sensei/mcp_server.py` + `src/sensei/tools/` | FastMCP tool server + tool modules |
 | `src/sensei/mcp_client.py` | MCP client; auto-starts the server in-process if not running |
 | `src/sensei/proactive_agent.py` | Background agent (watchlist, reminders, cooldown) |
 | `src/sensei/reminder_store.py` | Persistent JSON reminder store |
 | `src/sensei/standby.py` | FRIDAY standby — modes, wake word/Caps Lock triggers, agent spawn (Steps 1+2) |
-| `src/sensei/wake_word.py` | openWakeWord "SENSEI" listener (local wake word) |
+| `src/sensei/wake_word.py` | openWakeWord "SENSEI" listener |
+| `android/app/src/main/java/com/sensei/phone/MainActivity.kt` | Screen, insets, permissions, turn flow, relay + sync, bubbles, orb |
+| `android/.../brain/PhoneBrain.kt` | Agent loop, history trimming, system prompt |
+| `android/.../brain/LlmClient.kt` + `OpenAiCompatClient.kt` + `GeminiClient.kt` + `OpenRouterClient.kt` | Providers: chain/cooldown, shared OpenAI transport, Gemini streaming + function calling, OpenRouter free-model discovery |
+| `android/.../brain/ToolRegistry.kt` | 26 phone tools, `pc_*` remote tools, lazy catalogue + `pc_find_tools` |
+| `android/.../memory/MemoryStore.kt` + `sync/` | SQLite memories + outbox, `SyncClient` (facts), `RelayClient` (tools) |
 
 ---
 
@@ -249,6 +324,8 @@ As you build each phase, you learn the underlying concepts:
 | Phase 3 | Vector databases, embeddings, context window management |
 | Phase 4 | Agentic loops, async background threads, prompt chaining |
 | Phase 5 | Personality encoding, proactive agents, memory consolidation |
+| Phase 6 | FastAPI + WebSockets, Windows autostart, packaging for other machines |
+| Phase 7 | Android permissions, edge-to-edge insets, IME behaviour, provider-agnostic LLM transports, cross-device sync over a tailnet |
 
 ---
 
@@ -256,8 +333,9 @@ As you build each phase, you learn the underlying concepts:
 
 - Audio preprocessing (noise suppression, echo cancellation)
 - Docker sandbox for safe local code execution
-- Model router with auto-fallback (partially done via QuotaGuardLLM / FallbackSTT)
+- Model router with auto-fallback (done via QuotaGuardLLM / FallbackSTT; the phone adds a third provider)
 - Vision/screen reading
 - Smart home integration
 - Always-on device (Raspberry Pi)
-- Memory system (SQLite + ChromaDB) and dashboard (FastAPI + web frontend) from the phases above
+- Pair-code handshake for the phone (today: paste `SENSEI_PHONE_TOKEN`)
+- An automated test suite for both the Python guards and the Android brain
