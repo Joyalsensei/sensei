@@ -71,8 +71,54 @@ class LlmChain(providers: List<LlmClient>) : LlmClient {
     /** Index of the provider that answered last — tried first next turn. */
     private var preferred = 0
 
+    /**
+     * Providers that just said their quota is gone, and when to try again.
+     *
+     * Without this, an exhausted key is asked first on every single turn: the
+     * user pays a failed request, waits for it, and burns more of the *other*
+     * provider's quota in the meantime. The cooldown is shorter than a daily
+     * reset because per-minute limits clear on their own and a turn shouldn't
+     * be blocked on one.
+     */
+    private val coolingUntil = HashMap<Int, Long>()
+
     override val name: String
         get() = clients.getOrNull(preferred)?.name ?: "no provider"
+
+    /** Healthy providers first, from the last winner; spent ones only as a last resort. */
+    private fun order(): List<Int> {
+        val healthy = buildList {
+            if (preferred in clients.indices && !cooling(preferred)) add(preferred)
+            for (index in clients.indices) if (index != preferred && !cooling(index)) add(index)
+        }
+        return healthy + clients.indices.filter { cooling(it) }
+    }
+
+    private fun cooling(index: Int): Boolean =
+        (coolingUntil[index] ?: 0L) > System.currentTimeMillis()
+
+    /** "This key is spent" rather than "this request failed". */
+    private fun spent(message: String?): Boolean {
+        val text = message?.lowercase() ?: return false
+        return SPENT_WORDS.any { text.contains(it) }
+    }
+
+    private fun failed(index: Int, e: BrainException) {
+        if (spent(e.message)) coolingUntil[index] = System.currentTimeMillis() + COOLDOWN_MS
+    }
+
+    private companion object {
+        const val COOLDOWN_MS = 3 * 60_000L
+        val SPENT_WORDS = listOf(
+            "quota",
+            "rate limit",
+            "too many requests",
+            "out of free",
+            "limit reached",
+            "refused",
+            "billing",
+        )
+    }
 
     override suspend fun generate(
         system: String,
@@ -83,20 +129,16 @@ class LlmChain(providers: List<LlmClient>) : LlmClient {
             throw BrainException("No AI provider is set up — tap Key and add one.")
         }
 
-        // Preferred first, then the rest in their configured order.
-        val order = buildList {
-            if (preferred in clients.indices) add(preferred)
-            for (index in clients.indices) if (index != preferred) add(index)
-        }
-
         var lastProblem: BrainException? = null
-        for (index in order) {
+        for (index in order()) {
             val client = clients[index]
             try {
                 val reply = client.generate(system, contents, declarations)
                 preferred = index
+                coolingUntil.remove(index)
                 return reply
             } catch (e: BrainException) {
+                failed(index, e)
                 lastProblem = e
             } catch (e: IOException) {
                 // A provider that can't be reached shouldn't end the turn: the
@@ -118,11 +160,6 @@ class LlmChain(providers: List<LlmClient>) : LlmClient {
             throw BrainException("No AI provider is set up — tap Key and add one.")
         }
 
-        val order = buildList {
-            if (preferred in clients.indices) add(preferred)
-            for (index in clients.indices) if (index != preferred) add(index)
-        }
-
         // Once a word has been spoken out loud, changing provider mid-turn
         // would restart the answer from the top with a different voice
         // halfway through, so the failure is passed on instead.
@@ -135,13 +172,15 @@ class LlmChain(providers: List<LlmClient>) : LlmClient {
         }
 
         var lastProblem: BrainException? = null
-        for (index in order) {
+        for (index in order()) {
             val client = clients[index]
             try {
                 val reply = client.stream(system, contents, declarations, relayText)
                 preferred = index
+                coolingUntil.remove(index)
                 return reply
             } catch (e: BrainException) {
+                failed(index, e)
                 if (spoke) throw e
                 lastProblem = e
             } catch (e: IOException) {

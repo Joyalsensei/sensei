@@ -120,7 +120,10 @@ class PhoneBrain(
                 "including the desktop browser, notes, files, screenshots and the laptop's " +
                 "own memory. Prefer a pc_ tool when the user asks for something on the laptop " +
                 "or PC, or when only the laptop can do it. Everything without that prefix " +
-                "runs on this phone, which is faster and works when the laptop is asleep."
+                "runs on this phone, which is faster and works when the laptop is asleep. " +
+                "The laptop has far more tools than fit in this request; if none of the pc_ " +
+                "tools fits, call pc_find_tools with what you want to do, then call what it " +
+                "returns on your next step."
         } else {
             "This phone is on its own: the laptop isn't reachable, so never claim you opened " +
                 "a tab, took a screenshot or touched PC files. Say plainly that it needs the " +
@@ -145,6 +148,12 @@ class PhoneBrain(
      */
     private fun trimHistory() {
         while (history.size > MAX_HISTORY) history.removeAt(0)
+        // Twenty messages is not a size: twenty long answers plus a tool list is
+        // thousands of tokens every single turn, and the free daily quota is
+        // spent on remembering rather than answering.
+        while (history.size > 2 && history.sumOf { it.toString().length } > MAX_HISTORY_CHARS) {
+            history.removeAt(0)
+        }
         while (history.isNotEmpty() && !isUserText(history.first())) history.removeAt(0)
     }
 
@@ -214,6 +223,9 @@ class PhoneBrain(
     private companion object {
         const val MAX_ROUNDS = 5
         const val MAX_HISTORY = 20
+
+        /** Roughly 1.5k tokens of conversation, kept in view of the quota. */
+        const val MAX_HISTORY_CHARS = 6_000
 
         /** Past this the tool is explaining something, and the model should word it. */
         const val MAX_DIRECT_CHARS = 200

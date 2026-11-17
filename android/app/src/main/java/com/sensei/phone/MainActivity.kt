@@ -770,8 +770,11 @@ class MainActivity : AppCompatActivity() {
      */
     private fun buildBrain(): PhoneBrain? {
         val clients = mutableListOf<LlmClient>()
-        groqKey().takeIf { it.isNotEmpty() }?.let { clients += GroqClient(it) }
-        apiKey().takeIf { it.isNotEmpty() }?.let { clients += GeminiClient(it) }
+        // One client per key. The chain walks them in order, so a second free
+        // key is the cheapest way to double a daily cap — and a spent key sits
+        // out for a few minutes instead of being retried every turn.
+        for (key in keysIn(groqKey())) clients += GroqClient(key)
+        for (key in keysIn(apiKey())) clients += GeminiClient(key)
         return if (clients.isEmpty()) {
             null
         } else {
@@ -799,7 +802,7 @@ class MainActivity : AppCompatActivity() {
         // The field opens pre-filled, so select-all keeps a paste from
         // appending to the key that is already there.
         val groqInput = EditText(this).apply {
-            hint = "Groq API key (console.groq.com) — tried first"
+            hint = "Groq keys (console.groq.com) — comma separated, tried first"
             setText(groqKey())
             setSingleLine()
             setSelectAllOnFocus(true)
@@ -815,7 +818,7 @@ class MainActivity : AppCompatActivity() {
                 InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         }
         val geminiInput = EditText(this).apply {
-            hint = "Gemini API key (Google AI Studio) — fallback"
+            hint = "Gemini keys (Google AI Studio) — comma separated, fallback"
             setText(apiKey())
             setSingleLine()
             setSelectAllOnFocus(true)
@@ -839,7 +842,9 @@ class MainActivity : AppCompatActivity() {
                     "out. Either key alone is enough. The Exa key is what lets her " +
                     "actually search the web instead of guessing. The Gemini key also " +
                     "gives her the better voice — tap Voice to pick one. All three stay " +
-                    "on this phone.",
+                    "on this phone.\n\nEach free tier is per key, so paste two or three " +
+                    "comma-separated keys and the daily limits add up. A key that runs " +
+                    "out sits out for a few minutes instead of being retried on every turn.",
             )
             .setView(layout)
             .setPositiveButton("Save") { _, _ ->
@@ -855,6 +860,13 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Cancel", null)
             .show()
     }
+
+    /** "key1, key2  key3" -> three keys. One field, many free tiers. */
+    private fun keysIn(raw: String): List<String> =
+        raw.split(',', ' ', '\n', ';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
 
     private fun apiKey(): String = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
 

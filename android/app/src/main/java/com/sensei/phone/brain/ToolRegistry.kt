@@ -392,7 +392,27 @@ class ToolRegistry(
     @Volatile
     private var laptopCatalogue: List<Tool> = emptyList()
 
+    /**
+     * Which laptop tools the model is offered right now.
+     *
+     * All 63 are fetched, but sending every schema with every turn costs about
+     * 20 KB of prompt — five thousand tokens burned before the user has said
+     * anything, which is exactly the free quota that kept running out. The
+     * common ones are always offered and the rest are fetched by name through
+     * [pc_find_tools], so an unusual request costs one extra round trip and an
+     * ordinary one costs a third of the prompt.
+     */
+    private val laptopActive: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     fun laptopToolCount(): Int = laptopCatalogue.size
+
+    /** Tools the user reaches for daily, always in the prompt. */
+    private val laptopOffered: List<Tool>
+        get() = laptopCatalogue.filter {
+            val raw = it.name.removePrefix(LAPTOP_PREFIX)
+            raw in DEFAULT_LAPTOP_TOOLS || raw in laptopActive
+        }
 
     /**
      * Take the laptop at its word.
@@ -404,6 +424,9 @@ class ToolRegistry(
      */
     fun setLaptopCatalogue(items: List<RelayTool>) {
         val relay = this.relay ?: return
+        val names = items.map { it.name }.toSet()
+        // A tool the laptop no longer has must stop being offered.
+        laptopActive.retainAll(names)
         laptopCatalogue = items.mapNotNull { item ->
             val name = LAPTOP_PREFIX + item.name
             if (name.length > MAX_TOOL_NAME) return@mapNotNull null
@@ -421,11 +444,54 @@ class ToolRegistry(
         }
     }
 
-    fun toolsFor(backend: Backend): List<Tool> = (tools + laptopCatalogue).filter { tool ->
-        when (tool.scope) {
-            ToolScope.BOTH -> true
-            ToolScope.PHONE -> backend == Backend.PHONE
-            ToolScope.PC -> backend == Backend.PC
+    fun toolsFor(backend: Backend): List<Tool> {
+        val local = tools.filter { tool ->
+            when (tool.scope) {
+                ToolScope.BOTH -> true
+                ToolScope.PHONE -> backend == Backend.PHONE
+                ToolScope.PC -> backend == Backend.PC
+            }
+        }
+        if (backend != Backend.PC || laptopCatalogue.isEmpty()) return local
+        return local + laptopOffered + finder
+    }
+
+    /**
+     * Look up laptop tools by what the user wants to do.
+     *
+     * The laptop has 63 tools and the model can't be trusted to remember them
+     * from a prompt that would cost more than the answer. Matching is on words
+     * from the name and description, and whatever it finds stays offered for
+     * the rest of the turn so the next step can call it.
+     */
+    private val finder: Tool = Tool(
+        name = "pc_find_tools",
+        description = "Find tools that run on the Windows laptop, by what you want to do " +
+            "(e.g. \"stock price\", \"screenshot\", \"remember something\"). Call this when the " +
+            "task needs the laptop but no pc_ tool already offered fits; the matches become " +
+            "available to call on your next step.",
+        scope = ToolScope.PC,
+        parameters = objectSchema("about" to "What you want to do on the laptop, in a few words."),
+    ) { args -> findLaptopTools(args.optString("about")) }
+
+    private fun findLaptopTools(about: String): String {
+        val words = about.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 2 }
+        val scored = laptopCatalogue.mapNotNull { tool ->
+            val raw = tool.name.removePrefix(LAPTOP_PREFIX)
+            val haystack = (raw.replace('_', ' ') + " " + tool.description).lowercase()
+            val score = words.count { haystack.contains(it) }
+            if (score > 0) score to tool else null
+        }
+        if (scored.isEmpty()) {
+            val all = laptopCatalogue.take(MAX_FINDER_LIST).joinToString(", ") {
+                it.name.removePrefix(LAPTOP_PREFIX)
+            }
+            return "No laptop tool matched \"$about\". The laptop has: $all."
+        }
+        val best = scored.sortedByDescending { it.first }.take(MAX_FINDER_HITS).map { it.second }
+        for (tool in best) laptopActive += tool.name.removePrefix(LAPTOP_PREFIX)
+        return "Now available: " + best.joinToString("; ") { tool ->
+            "${tool.name} — ${tool.description.removePrefix("Runs on the Windows laptop: ")}"
         }
     }
 
@@ -523,6 +589,25 @@ class ToolRegistry(
 
         /** Enough of the laptop's docstring to choose by, not the whole thing. */
         const val MAX_LAPTOP_DESCRIPTION = 220
+
+        /** Laptop tools worth carrying in every prompt. */
+        val DEFAULT_LAPTOP_TOOLS = setOf(
+            "open_browser_tabs",
+            "search_web",
+            "search_youtube",
+            "take_screenshot",
+            "read_notes",
+            "take_note",
+            "get_clipboard",
+            "set_clipboard",
+            "get_battery_status",
+            "get_system_info",
+            "get_network_info",
+            "lock_workstation",
+        )
+
+        const val MAX_FINDER_HITS = 6
+        const val MAX_FINDER_LIST = 40
 
         /** Tools that already answer in the words she would say. */
         val SELF_SPEAKING = setOf(

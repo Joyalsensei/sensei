@@ -102,7 +102,7 @@ class GroqClient(private val apiKey: String) : LlmClient {
         val body = JSONObject()
             .put("model", model)
             .put("messages", messages(system, contents))
-            .put("max_tokens", 1024)
+            .put("max_tokens", MAX_ANSWER_TOKENS)
 
         val tools = tools(declarations)
         if (tools.length() > 0) {
@@ -188,7 +188,7 @@ class GroqClient(private val apiKey: String) : LlmClient {
         val body = JSONObject()
             .put("model", model)
             .put("messages", messages(system, contents))
-            .put("max_tokens", 1024)
+            .put("max_tokens", MAX_ANSWER_TOKENS)
             .put("stream", true)
 
         val tools = tools(declarations)
@@ -562,6 +562,13 @@ class GroqClient(private val apiKey: String) : LlmClient {
         // key (2026-11-15). Groq retires models without notice, which is why a
         // 404 drops the model instead of failing the turn:
         //   llama-3.1-8b-instant, llama-3.3-70b-versatile -> 404 model_not_found
+        /**
+         * What one answer may cost. Replies are spoken, and output tokens are the
+         * part of a free tier that runs out first — 1,024 was twice the longest
+         * answer anyone wants to hear.
+         */
+        private const val MAX_ANSWER_TOKENS = 512
+
         private val MODELS = listOf(
             "openai/gpt-oss-120b",
             "openai/gpt-oss-20b",

@@ -137,7 +137,7 @@ class GeminiClient(private val apiKey: String) : LlmClient {
                 "generationConfig",
                 JSONObject()
                     .put("temperature", 0.7)
-                    .put("maxOutputTokens", 1024)
+                    .put("maxOutputTokens", MAX_ANSWER_TOKENS)
                     // Thinking models otherwise spend 10s+ reasoning about
                     // "what time is it" before saying a word. "low" keeps a
                     // spoken turn feeling like a conversation.
@@ -233,7 +233,7 @@ class GeminiClient(private val apiKey: String) : LlmClient {
                 "generationConfig",
                 JSONObject()
                     .put("temperature", 0.7)
-                    .put("maxOutputTokens", 1024)
+                    .put("maxOutputTokens", MAX_ANSWER_TOKENS)
                     .put("thinkingConfig", JSONObject().put("thinkingLevel", "low")),
             )
 
@@ -430,6 +430,12 @@ class GeminiClient(private val apiKey: String) : LlmClient {
         // Directly adding new models here is fine; keep only ones proven to
         // reply, because an unresponsive model ahead of a working one makes the
         // app look frozen.
+        /**
+         * Spoken replies only: output is what a free tier counts most, and half
+         * of 1,024 tokens is still several minutes of talking.
+         */
+        private const val MAX_ANSWER_TOKENS = 512
+
         private val MODELS = listOf(
             "gemini-3.6-flash",
             "gemini-3.1-flash-lite",
