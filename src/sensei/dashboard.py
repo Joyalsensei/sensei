@@ -74,7 +74,7 @@ import psutil
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse
 
-from sensei import hud_state, phone_tools
+from sensei import hud_state, pairing, phone_tools
 from sensei.memory_store import _DB_PATH, add_fact, count_facts, list_facts
 
 logger = logging.getLogger(__name__)
@@ -480,6 +480,29 @@ def _require_phone(request: Request) -> None:
                 f"the laptop's has {len(expected)}."
             ),
         )
+
+
+@app.post("/phone/pair")
+async def phone_pair(request: Request) -> dict[str, Any]:
+    """Trade a one-time code for the phone token.
+
+    Deliberately the *only* phone endpoint without the token header: the phone
+    has no token yet, which is the whole point. The code is what authorises
+    this — six digits from ``sensei-agent pair-code``, five minutes, one use,
+    and five wrong tries burn it. See ``sensei.pairing`` for why it lives in a
+    file rather than in this process's memory.
+    """
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='Send {"code": "123456"}.')
+    code = payload.get("code") if isinstance(payload, dict) else None
+    try:
+        token = pairing.redeem(str(code or ""))
+    except pairing.PairError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    logger.info("Phone paired with a one-time code")
+    return {"ok": True, "token": token, "facts": count_facts()}
 
 
 @app.get("/phone/health")

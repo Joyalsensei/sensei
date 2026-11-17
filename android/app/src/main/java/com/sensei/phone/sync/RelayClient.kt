@@ -101,6 +101,43 @@ class RelayClient(
         }
     }
 
+    /**
+     * Trade a six-digit code for the phone token.
+     *
+     * The code comes from `sensei-agent pair-code` on the laptop and lasts five
+     * minutes, so nobody has to type a 32-character secret on a phone keyboard —
+     * which is where the "bad token, the phone sent 35 characters" errors came
+     * from (a paste that appended to the old value). The address must already be
+     * set: there is nowhere to send the code otherwise.
+     */
+    suspend fun pair(code: String): String = withContext(Dispatchers.IO) {
+        if (baseUrl.isEmpty()) {
+            throw RelayException("Put the laptop's address in first, then pair.")
+        }
+        val request = Request.Builder()
+            .url(endpoint("/phone/pair"))
+            .post(JSONObject().put("code", code.trim()).toString().toRequestBody(JSON))
+            .build()
+
+        http.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            val json = try {
+                JSONObject(text)
+            } catch (e: Exception) {
+                null
+            }
+            if (!response.isSuccessful) {
+                val detail = json?.optString("detail").orEmpty()
+                throw RelayException(
+                    detail.ifBlank { "The laptop answered HTTP ${response.code}." }.take(180),
+                )
+            }
+            json?.optString("token").orEmpty().trim().ifBlank {
+                throw RelayException("The laptop didn't send a token.")
+            }
+        }
+    }
+
     /** Run one action, returning the laptop's own description of what it did. */
     suspend fun call(tool: String, args: JSONObject): String = withContext(Dispatchers.IO) {
         if (baseUrl.isEmpty() || token.isEmpty()) {

@@ -131,9 +131,11 @@ speaks on the phone, and borrows the laptop's tools when the laptop is there.
    exist. An old dashboard process from a previous session will 404.
 3. Install the APK from the `android-apk` GitHub Actions artifact, tap **Key**,
    paste at least one free key.
-4. Tap **Sync**, enter the laptop's Tailscale address (`100.x.y.z` or its
-   machine name) and the same token. The chip turns `PC` and the status line
-   reports how many laptop tools came back.
+4. Tap **Sync** and enter the laptop's Tailscale address (`100.x.y.z` or its
+   machine name). Then run `uv run sensei-agent pair-code` on the laptop and
+   type the six digits it prints — the code lasts five minutes and works once,
+   so the token itself never crosses a phone keyboard. The chip turns `PC` and
+   the status line reports how many laptop tools came back.
 
 Full details, limits and the file map: [`android/README.md`](android/README.md).
 
@@ -212,6 +214,7 @@ sensei/
 │   ├── calendar_client.py# Google Calendar OAuth client (one-time auth + token store)
 │   ├── dashboard.py      # HUD + the token-guarded phone surface
 │   ├── phone_tools.py    # The laptop's tool catalogue as seen by the phone
+│   ├── pairing.py        # Six-digit pair code instead of pasting the token
 │   ├── room_token.py     # LiveKit join token for the phone
 │   └── tools/            # Tool modules (web, weather, finance, calendar, desktop, …)
 ├── android/              # The phone app (Kotlin, built in GitHub Actions)
@@ -235,8 +238,9 @@ sensei/
 | **7 — Phone app** | ✅ Built — own brain on three free providers, 26 phone tools, full laptop relay, shared memory, reminders, voices (v0.27.0) |
 
 Open work, in order of value: a trained "SENSEI" wake-word model (the only
-missing piece of standby), a pair-code handshake to replace pasting the token,
-and an automated test suite.
+missing piece of standby), deterministic in-app automation recipes, and test
+coverage for the relay and the sync merge (pairing and the tool catalogue are
+covered). `STATUS.md` is the live list.
 
 ---
 
@@ -265,7 +269,12 @@ uv run sensei-agent standby
 uv run sensei-agent hud-autostart on      # off / status also available
 
 # Phone surface: with SENSEI_PHONE_TOKEN set in .env the HUD binds 0.0.0.0 and
-# serves /phone/* for the app; the app's Sync button sets the address + token.
+# serves /phone/* for the app; the app's Sync button sets the address, and a
+# printed code pairs it:
+uv run sensei-agent pair-code
+
+# Tests (stdlib unittest — no extra dependency)
+.venv/Scripts/python.exe -m unittest discover -s tests -v
 
 # To enable wake-by-name, train the custom "SENSEI" model (free, openWakeWord
 # Colab — https://github.com/dscripka/openWakeWord) and drop the .onnx file at

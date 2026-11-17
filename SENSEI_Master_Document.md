@@ -138,9 +138,12 @@ PARALLEL — THE PHONE (Phase 7, built)
 (the laptop's tool catalogue, built by registering the real tool modules against a
 recorder so the phone runs the same tools rather than a hand-kept copy),
 `/phone/tool` (one relayed call), `/phone/turn` (a finished-turn report for the
-HUD) and `/phone/sync` (facts both ways). Every one of them requires the
-`x-sensei-token` header to match `SENSEI_PHONE_TOKEN`; unset means the surface is
-closed. Setting it also makes the dashboard bind `0.0.0.0` instead of localhost.
+HUD), `/phone/sync` (facts both ways) and `/phone/pair` (a one-time six-digit
+code traded for the token — the only phone route without the header, because it
+is how the phone gets the token in the first place; five wrong tries burn it).
+Every other route requires the `x-sensei-token` header to match
+`SENSEI_PHONE_TOKEN`; unset means the surface is closed. Setting it also makes
+the dashboard bind `0.0.0.0` instead of localhost.
 
 ---
 
@@ -276,6 +279,9 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
   re-armed on boot and after an app update.
 - **UI:** bubble transcript, orb states (idle / listening / thinking / speaking),
   edge-to-edge-safe layout with 44dp header buttons, keyboard-aware insets.
+- **Pairing:** `sensei-agent pair-code` prints six digits (five minutes, one
+  use); the phone trades them for `SENSEI_PHONE_TOKEN` on `/phone/pair`, so the
+  secret is never typed on a phone keyboard.
 - **Voices:** Android STT/TTS by default, Gemini voices with a Gemini key, and any
   installed speech engine (Kokoro / Piper / sherpa-onnx apps) selectable.
 - **Known limits:** speech recognition needs the network and Google's service;
@@ -298,6 +304,8 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
 | `src/sensei/tools/memory.py` | Memory MCP tools — store / search / list / clear |
 | `src/sensei/dashboard.py` | Local web HUD + the token-guarded `/phone/*` surface |
 | `src/sensei/phone_tools.py` | The laptop's tool catalogue for the phone (`_Recorder`, `catalog()`, `run()`) |
+| `src/sensei/pairing.py` | One-time pair code (file-backed, 5 min, single use) traded for the phone token |
+| `tests/` | Stdlib `unittest`: pairing rules, `/phone/pair`, relay catalogue (`python -m unittest discover -s tests`) |
 | `src/sensei/room_token.py` | LiveKit join token for the phone app |
 | `src/sensei/mcp_server.py` + `src/sensei/tools/` | FastMCP tool server + tool modules |
 | `src/sensei/mcp_client.py` | MCP client; auto-starts the server in-process if not running |
@@ -337,5 +345,6 @@ As you build each phase, you learn the underlying concepts:
 - Vision/screen reading
 - Smart home integration
 - Always-on device (Raspberry Pi)
-- Pair-code handshake for the phone (today: paste `SENSEI_PHONE_TOKEN`)
-- An automated test suite for both the Python guards and the Android brain
+- Deterministic in-app automation recipes (accessibility macros with an allowlist)
+- Proactive check-ins: she asks the first question, within quiet hours
+- Test coverage for the relay, the sync merge and the Android brain

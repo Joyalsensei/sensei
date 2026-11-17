@@ -770,6 +770,73 @@ class MainActivity : AppCompatActivity() {
                 updateSyncButton()
                 syncNow(force = true)
             }
+            .setNeutralButton("Pair with code") { _, _ -> showPairDialog() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /**
+     * Pair with six digits instead of copying the token.
+     *
+     * The laptop prints a code (`sensei-agent pair-code`), the phone trades it
+     * for the real token, and the secret never passes through a keyboard. The
+     * address lives in this dialog too, because pairing needs somewhere to send
+     * the code before a token exists.
+     */
+    private fun showPairDialog() {
+        val urlInput = EditText(this).apply {
+            hint = "laptop's Tailscale address (100.x.y.z) or machine name"
+            setText(pcUrl())
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val codeInput = EditText(this).apply {
+            hint = "6-digit code"
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, 0)
+            addView(urlInput)
+            addView(codeInput)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Pair with code")
+            .setMessage(
+                "Run `sensei-agent pair-code` on the laptop and type the six digits. " +
+                    "The code lasts five minutes and works once. Hold Sync to paste the " +
+                    "token by hand instead.",
+            )
+            .setView(layout)
+            .setPositiveButton("Pair") { _, _ ->
+                val url = urlInput.text.toString().trim()
+                val code = codeInput.text.toString().trim()
+                if (url.isEmpty() || code.isEmpty()) {
+                    toast("I need the laptop's address and the code.")
+                    return@setPositiveButton
+                }
+                prefs.edit().putString(KEY_PC_URL, url).apply()
+                // No token yet: the code is what gets it.
+                relay.update(url, "")
+                setStatus("Pairing…")
+                lifecycleScope.launch {
+                    try {
+                        val token = relay.pair(code)
+                        prefs.edit().putString(KEY_PC_TOKEN, token).apply()
+                        relay.update(url, token)
+                        lastSyncAt = 0
+                        updateSyncButton()
+                        appendLine("SENSEI", "Paired with the laptop.")
+                        syncNow(force = true)
+                    } catch (e: Exception) {
+                        appendLine("SENSEI", "Pairing failed: ${e.message ?: "unknown error"}")
+                        showReady()
+                    }
+                }
+            }
             .setNegativeButton("Cancel", null)
             .show()
     }

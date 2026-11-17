@@ -59,10 +59,13 @@ Current build: **0.27.0** (`versionCode` 27, `app/build.gradle.kts`).
 3. **Install the APK** (below), launch, tap **Key** and paste at least one key
    — Groq from console.groq.com, Gemini from Google AI Studio, OpenRouter from
    openrouter.ai/keys. One is enough; three is a lot of headroom.
-4. **Tap Sync** (or long-press it) and enter the laptop's Tailscale address
-   (`100.x.y.z` or its MagicDNS machine name) plus that same
-   `SENSEI_PHONE_TOKEN`. The chip flips to `PC` and the status line reports how
-   many laptop tools came back.
+4. **Tap Sync** and enter the laptop's Tailscale address (`100.x.y.z` or its
+   MagicDNS machine name). Then the easy way in: run `sensei-agent pair-code` on
+   the laptop, long-press **Sync** → **Pair with code** → type the six digits.
+   The code lasts five minutes and works once, so the token never crosses a
+   phone keyboard. Pasting the token by hand still works if you prefer.
+   The chip flips to `PC` and the status line reports how many laptop tools
+   came back.
 
 ## Build and install (no Android SDK here)
 
@@ -88,8 +91,9 @@ failing task and `e:` lines are the whole error report.
 - **The laptop must be awake** and running the current dashboard for `pc_`
   tools and sync. Asleep, the phone is on its own — she says so rather than
   claiming she opened something.
-- **No automated tests.** Every Android fix is reasoned from source and
-  verified by compiling; behaviour is confirmed on the device by hand.
+- **No Android tests.** The Python side now has a suite (`tests/`), but every
+  Android fix is still reasoned from source and verified by compiling; behaviour
+  is confirmed on the device by hand.
 
 ## Where things live
 

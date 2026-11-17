@@ -121,6 +121,21 @@ def run_agent() -> None:
             print(f"Calendar auth failed: {exc}")
         sys.exit(0)
 
+    # Pairing the phone: print a one-time code instead of asking the user to
+    # copy a 32-character secret onto a phone keyboard.
+    if args and args[0] == "pair-code":
+        from sensei import pairing
+
+        try:
+            code = pairing.issue()
+        except pairing.PairError as exc:
+            print(exc)
+            sys.exit(1)
+        print(f"Pairing code: {code}")
+        print("Valid for 5 minutes, single use.")
+        print("On the phone: long-press Sync -> Pair with code -> type these six digits.")
+        sys.exit(0)
+
     # Phase 1 of the phone project: a token that summons SENSEI into a real
     # room, and the worker that answers the summons.
     if args and args[0] == "room-token":
@@ -190,6 +205,7 @@ def main() -> None:
     _standby.add_argument("--no-hud", action="store_true", help="do not host the HUD (testing)")
     _auto = sub.add_parser("hud-autostart", help="Enable/disable the standby Windows autostart")
     _auto.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
+    sub.add_parser("pair-code", help="Print a one-time code to pair the phone")
     sub.add_parser("calendar-auth", help="One-time Google Calendar OAuth sign-in")
 
     args = parser.parse_args()
@@ -224,6 +240,17 @@ def main() -> None:
         from sensei.autostart import enable, disable, status
 
         print({"on": enable, "off": disable, "status": status}[args.action]())
+    elif args.command == "pair-code":
+        from sensei import pairing
+
+        try:
+            code = pairing.issue()
+        except pairing.PairError as exc:
+            print(exc)
+            sys.exit(1)
+        print(f"Pairing code: {code}")
+        print("Valid for 5 minutes, single use.")
+        print("On the phone: long-press Sync -> Pair with code -> type these six digits.")
     elif args.command == "calendar-auth":
         from sensei import calendar_client
 
