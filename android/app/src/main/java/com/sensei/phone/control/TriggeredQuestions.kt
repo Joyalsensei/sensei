@@ -41,9 +41,6 @@ object TriggeredQuestions {
     private const val KEY_LAST = "triggers_last"
     private const val KEY_IGNORED = "triggers_ignored"
 
-    private const val MAX_PER_DAY = 2
-    private const val MIN_GAP_MS = 4 * 60 * 60 * 1000L
-    private const val MAX_IGNORED = 2
     private const val MAX_FACT_CHARS = 120
 
     private const val CHANNEL_ID = "sensei_triggers"
@@ -95,24 +92,22 @@ object TriggeredQuestions {
      * database, a notification or a clock.
      */
     fun due(context: Context, now: Long = System.currentTimeMillis()): Boolean {
-        if (!enabled(context)) return false
         val stored = prefs(context)
-        if (stored.getInt(KEY_IGNORED, 0) >= MAX_IGNORED) return false
-
         val stamp = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault())
-        val minutes = stamp.hour * 60 + stamp.minute
-        if (CheckIn.inQuietHours(minutes)) return false
-
         val day = stamp.toLocalDate().toEpochDay()
-        val count = if (stored.getLong(KEY_DAY, Long.MIN_VALUE) == day) {
+        val firedToday = if (stored.getLong(KEY_DAY, Long.MIN_VALUE) == day) {
             stored.getInt(KEY_COUNT, 0)
         } else {
             0
         }
-        if (count >= MAX_PER_DAY) return false
-
-        val last = stored.getLong(KEY_LAST, 0L)
-        return last <= 0L || now - last >= MIN_GAP_MS
+        return TriggerRules.due(
+            enabled = enabled(context),
+            ignored = stored.getInt(KEY_IGNORED, 0),
+            firedToday = firedToday,
+            lastFiredAt = stored.getLong(KEY_LAST, 0L),
+            quietHours = CheckIn.inQuietHours(stamp.hour * 60 + stamp.minute),
+            now = now,
+        )
     }
 
     /**
@@ -191,4 +186,40 @@ object TriggeredQuestions {
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+}
+
+/**
+ * The caps and the clock, with no Android in sight.
+ *
+ * Pulled out of [TriggeredQuestions] so the rules that keep her quiet can be
+ * tested on a plain JVM — no Robolectric, no emulator, no phone. "At most twice
+ * a day, four hours apart, never at night, silent after two ignored" is exactly
+ * the kind of policy that drifts during a refactor and is invisible until it
+ * annoys someone, so it gets tests of its own.
+ */
+object TriggerRules {
+
+    /** After this many, the day goes quiet — twice is a nudge, three is a pest. */
+    const val MAX_PER_DAY = 2
+
+    /** Unlocking twice in an afternoon must not be two interruptions. */
+    const val MIN_GAP_MS = 4 * 60 * 60 * 1000L
+
+    /** Two unanswered in a row means the timing is wrong, not the volume. */
+    const val MAX_IGNORED = 2
+
+    fun due(
+        enabled: Boolean,
+        ignored: Int,
+        firedToday: Int,
+        lastFiredAt: Long,
+        quietHours: Boolean,
+        now: Long,
+    ): Boolean {
+        if (!enabled) return false
+        if (ignored >= MAX_IGNORED) return false
+        if (quietHours) return false
+        if (firedToday >= MAX_PER_DAY) return false
+        return lastFiredAt <= 0L || now - lastFiredAt >= MIN_GAP_MS
+    }
 }

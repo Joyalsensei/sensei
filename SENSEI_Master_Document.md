@@ -256,7 +256,7 @@ the dashboard bind `0.0.0.0` instead of localhost.
 - [x] Local traces — `/api/traces`, per-turn latency/model/tool activity
 - [x] Phone app — see Phase 7
 - [ ] Clean GitHub README with architecture diagram + demo video — README is current (2026-11-18) and `docs/ARCHITECTURE.md` now carries real Mermaid diagrams (component map, turn sequence, fallback ladders, relay, sync, recipe flow); the demo video has a shot list in `docs/DEMO_SCRIPT.md` but is not recorded
-- [ ] Automated tests — **Python suite covers** persona, quota classification, pairing, `/phone/pair`, relay refusals and the sync merge (`tests/`). The Android side still has no tests, and every Android change is verified by compiling in CI and by hand on the device
+- [ ] Automated tests — **Python suite covers** persona, quota classification, pairing, `/phone/pair`, relay refusals and the sync merge (`tests/`), and the **Android side now has 27 JVM tests** for the recipe parser and the trigger caps, run by `android-apk` before the APK build. The brain, receivers, UI and accessibility runner still have none, so every Android change is still verified by compiling in CI and by hand on the device
 
 ### Phase 7 — Phone App ✅ Built (v0.30.0)
 A native Android app (`android/`) where the phone is the brain, not a remote control.
@@ -298,7 +298,8 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
 - **Known limits:** speech recognition needs the network and Google's service;
   free tiers are per key per model; the laptop must be awake and running the
   current dashboard for `pc_*` and sync; recipes need the accessibility grant and
-  break on renamed buttons; **no Android tests**.
+  break on renamed buttons; the parser and trigger caps are tested, but the brain,
+  receivers and UI are not.
 
 ---
 

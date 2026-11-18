@@ -45,4 +45,11 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // Plain-JVM unit tests (src/test): the recipe parser and the trigger rules
+    // are deliberately Android-free so they can run without a device.
+    testImplementation("junit:junit:4.13.2")
+    // android.jar's org.json is a stub whose methods throw in unit tests; the
+    // real implementation has to be on the test classpath for Recipe parsing.
+    testImplementation("org.json:json:20240303")
 }

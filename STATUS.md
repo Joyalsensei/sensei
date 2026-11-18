@@ -23,6 +23,7 @@ Where this file and the code disagree, the code wins.
 | Python tests (`tests/`, stdlib unittest) | Persona, quota classification, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping | Medium — 8 files, 75 cases |
 | Daily check-in + unlock questions | Built, not yet run on a device | Low |
 | Automation recipes | Built, **never run on hardware** | Low until you grant accessibility |
+| Android unit tests | Recipe parser + trigger caps (27 JVM cases) | Medium — ran locally, CI runs them now |
 | Always-on-top orb (`sensei-agent orb`) | Built | Medium — Tkinter, no new dependency |
 
 Overall: **~90% for daily use, ~85% against the original plan.** The shortfall is
@@ -43,6 +44,10 @@ the Android side still has no test suite.
   busy / dead / overflow classification and cooldowns) and `test_orb_window.py`
   (state → colour, stale file → offline), alongside the existing pairing, relay
   and sync tests.
+- **Android unit tests** — `android/app/src/test/`: 27 cases over the recipe
+  parser (allowlist, placeholders, step cap, refusals) and the trigger caps,
+  which were pulled into a pure `TriggerRules` object so they run on a plain
+  JVM. `android-apk` runs `:app:testDebugUnitTest` before it builds the APK.
 - **Unlock questions** — `TriggeredQuestions.kt` + `UnlockReceiver.kt`: a fact-
   based question on unlock, 4 h apart, twice a day, quiet hours, silent after two
   ignored, notification only. `set_triggered_questions` turns it off by voice.
@@ -122,7 +127,7 @@ Ordered by what's worth doing next, not by what's easiest.
 | 2 | **Restart the laptop's `console`/`standby`** | A dashboard from a previous session answers `/phone/tools` with 404, so the relay looks broken while the code is fine | 1 command | you |
 | 3 | **Grant accessibility (Settings → Accessibility → SENSEI)** | Without it `run_recipe` honestly refuses; with it, recipes are live | 1 min | you |
 | 4 | **Record the demo video** | The shot list is written (`docs/DEMO_SCRIPT.md`); the recording needs your screen, voice and phone | ~1 h | you |
-| 5 | **Android tests** | The Python suite now covers persona, quota classification, relay, sync, pairing and the orb. The Kotlin brain, recipes and receivers still have no regression net, and this laptop has no Android SDK | days | me |
+| 5 | **Android tests, the rest** | Recipes and the trigger caps now have 27 plain-JVM tests that run in CI. The brain, receivers, UI and accessibility runner still have none, and none of it can be exercised without a device | days | me |
 | 6 | **Semantic memory (vectors)** | Keyword recall misses paraphrases. Deliberately deferred on a 4 GB laptop | 1 day | me |
 | 7 | **ElevenLabs tier** | A key in `.env` was rejected by the server, so that tier is dead weight | 5 min | you |
 

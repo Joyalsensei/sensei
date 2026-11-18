@@ -97,6 +97,18 @@ This machine has no Android SDK/JDK, so the APK is built by GitHub Actions.
 The Actions log is the only compiler this project has — if a build fails, the
 failing task and `e:` lines are the whole error report.
 
+## Tests
+
+The recipe parser and the unlock-question caps are plain JVM code, so they run
+without a device or an emulator:
+
+```bash
+cd android && gradle :app:testDebugUnitTest
+```
+
+The `android-apk` workflow runs the same task **before** it builds the APK, so a
+broken parser fails the build instead of shipping.
+
 ## Limits worth knowing
 
 - **Recipes need the accessibility grant** (Settings → Accessibility → SENSEI).

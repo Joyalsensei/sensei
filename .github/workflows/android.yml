@@ -50,6 +50,11 @@ jobs:
           path: ~/.android/debug.keystore
           key: sensei-debug-keystore-v1
 
+      # The recipe parser and the trigger caps are plain JVM code, so they run
+      # here — no emulator, no device. Fail fast before the APK build.
+      - name: Unit tests
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build debug APK
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 

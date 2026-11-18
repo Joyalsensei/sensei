@@ -250,9 +250,9 @@ sensei/
 | **7 — Phone app** | ✅ Built — own brain on three free providers, 30 phone tools, full laptop relay, shared memory, reminders, voices, unlock questions, automation recipes (v0.30.0) |
 
 Open work, in order of value: on-device confirmation of the 0.30.0 features
-(unlock questions, recipes, orb), Android test coverage, and semantic memory when
-RAM allows. Wake-by-name was deliberately dropped (2026-11-18). `STATUS.md` is
-the live list.
+(unlock questions, recipes, orb), tests for the Android brain and receivers (the
+recipe parser and trigger caps are covered), and semantic memory when RAM allows.
+Wake-by-name was deliberately dropped (2026-11-18). `STATUS.md` is the live list.
 
 ---
 
@@ -287,6 +287,9 @@ uv run sensei-agent pair-code
 
 # Tests (stdlib unittest — no extra dependency)
 .venv/Scripts/python.exe -m unittest discover -s tests -v
+
+# Android unit tests (recipe parser + trigger caps; CI runs these too)
+cd android && gradle :app:testDebugUnitTest
 
 # Wake-by-name was dropped on 2026-11-18 by choice: Caps Lock is the trigger.
 # The listener and examples/record_wake_samples.py stay in the tree, so training
