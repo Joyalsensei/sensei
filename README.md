@@ -19,7 +19,7 @@ tools when the laptop is awake.
 - **👂 Deaf-proof STT** — Groq Whisper rotates between whisper-large-v3 and whisper-large-v3-turbo when one hits its rate limit
 - **🎯 Interruption support** — speak while SENSEI is talking to cut in
 - **🎭 A personality that reads the clock** — the same character delivered for the hour: brisk at 7 am, warmer at 8 pm, two sentences and goodnight at midnight. Match-the-user's-length and no-filler-openers rules live in `persona.py` (and its phone twin), so she sounds like someone rather than a support bot. `SENSEI_PERSONA=off` turns it back into a plain prompt.
-- **📱 A real phone app** — the phone has its own brain (three free providers), 29 native tools, and can run **every** laptop tool over the tailnet as `pc_*` when the laptop is reachable; memory syncs both ways. See [SENSEI on the phone](#-sensei-on-the-phone).
+- **📱 A real phone app** — the phone has its own brain (three free providers), 30 native tools, and can run **every** laptop tool over the tailnet as `pc_*` when the laptop is reachable; memory syncs both ways. See [SENSEI on the phone](#-sensei-on-the-phone).
 - **🔌 Extensible MCP server** — add new tools easily via FastMCP (auto-starts in-process)
 - **💾 Model-agnostic floor** — any OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM) can sit at the end of the LLM chain, so a fully-offline turn still works when every cloud quota is gone
 - **🧽 Memory that writes itself** — a background worker extracts durable facts after each exchange, so recall no longer depends on the model remembering to call `store_memory()` mid-sentence
@@ -119,7 +119,7 @@ speaks on the phone, and borrows the laptop's tools when the laptop is there.
 | | |
 |---|---|
 | **Brain** | Groq → Gemini → OpenRouter, in that order. Every key field takes comma-separated keys, so free tiers stack; a spent key sits out three minutes instead of being retried every turn. OpenRouter discovers which models are free and tool-capable at runtime, so there is no model list to keep current. |
-| **Phone tools** | 29: memory, notes, timers, alarms, reminders, calendar, volume, media, flashlight, app launch, contacts/dial, settings, weather, web search, directions, device status, morning briefing, recipe listing/running, unlock-question toggle. |
+| **Phone tools** | 30: memory, notes, timers, alarms, reminders, calendar, volume, media, flashlight, app launch, contacts/dial, settings, weather, web search, directions, device status, morning briefing, recipe listing/running, unlock-question toggle. |
 | **Laptop tools** | All 63, relayed as `pc_*`. Twelve common ones ride in every prompt; `pc_find_tools` finds the rest by what you want to do (this cut the per-turn prompt from 20.6 KB to 2.5 KB). |
 | **Memory** | One store, two machines. Phone writes push to the laptop's facts and the laptop's facts pull down, throttled to once a minute, with an outbox so nothing is lost while the laptop sleeps. |
 | **Speech** | Android STT/TTS by default; Gemini voices available with a Gemini key; any installed speech engine (Kokoro, Piper, sherpa-onnx) can be picked as the engine. |
@@ -179,7 +179,7 @@ Mic → LiveKit (WebRTC) → Silero VAD → Groq Whisper STT → LLM chain → T
 PHONE (over the tailnet, optional)
   Android STT → LLM chain (Groq → Gemini → OpenRouter) → Android/Gemini TTS
         │                    │
-        │                    └─ 29 phone tools, local SQLite memory + outbox
+        │                    └─ 30 phone tools, local SQLite memory + outbox
         └─ when the laptop answers /phone/health: /phone/tools catalogue →
            every laptop tool as pc_* , plus memory sync on /phone/sync
 ```
@@ -247,7 +247,7 @@ sensei/
 | **4 — Agentic Reasoning** | ✅ Complete (interruptions, tool chaining, proactive agent, quota guards, silent-reasoning scratchpad) |
 | **5 — Breadth** | 🚧 Partial — markets/GitHub/calendar breadth shipped (`tools/breadth.py`, `calendar_client.py`); personality tuning still to do |
 | **6 — Dashboard & Polish** | 🚧 In progress — HUD v1, standby + Caps Lock + wake-word listener, local traces all built; architecture diagram and demo video still to do |
-| **7 — Phone app** | ✅ Built — own brain on three free providers, 29 phone tools, full laptop relay, shared memory, reminders, voices, unlock questions, automation recipes (v0.30.0) |
+| **7 — Phone app** | ✅ Built — own brain on three free providers, 30 phone tools, full laptop relay, shared memory, reminders, voices, unlock questions, automation recipes (v0.30.0) |
 
 Open work, in order of value: on-device confirmation of the 0.30.0 features
 (unlock questions, recipes, orb), Android test coverage, and semantic memory when

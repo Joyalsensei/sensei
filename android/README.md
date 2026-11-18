@@ -24,7 +24,7 @@ Current build: **0.30.0** (`versionCode` 30, `app/build.gradle.kts`).
   tool-capable right now, so no model list to maintain). Every field takes
   comma-separated keys: each free tier is per key, so two keys double the cap.
   A spent key sits out for three minutes instead of being retried every turn.
-- **29 phone tools** — memory, notes, timers, alarms, reminders, calendar
+- **30 phone tools** — memory, notes, timers, alarms, reminders, calendar
   (read + add), volume, media, flashlight, app launch, contacts/dial, settings,
   weather, web search, directions, device status, morning briefing, recipe
   listing/running, unlock-question toggle.

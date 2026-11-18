@@ -36,7 +36,7 @@ SENSEI is not a chatbot with a microphone. It is a personal AI that operates lik
 | Memory — retrieval | **Keyword search** (no embeddings — deliberate, keeps RAM/CPU ~0 on this laptop) | `search_facts` + a small recent-facts digest injected into prompts |
 | Backend | **FastAPI** (already a transitive dep) | Dashboard backend + the token-guarded phone surface — built |
 | Frontend | **HTML/CSS/JS** (single page, WebSocket live events + 5s fallback poll) | Dark HUD with animated orb — built |
-| Phone app | **Kotlin / Android** — `SpeechRecognizer`, `TextToSpeech`, OkHttp, SQLite, no SDK-heavy deps | Own brain (Groq → Gemini → OpenRouter), 29 phone tools, full laptop relay — built (v0.30.0) |
+| Phone app | **Kotlin / Android** — `SpeechRecognizer`, `TextToSpeech`, OkHttp, SQLite, no SDK-heavy deps | Own brain (Groq → Gemini → OpenRouter), 30 phone tools, full laptop relay — built (v0.30.0) |
 | Phone transport | Tailscale tailnet → the dashboard's `/phone/*` endpoints, guarded by `SENSEI_PHONE_TOKEN` | Memory sync + laptop tool catalogue + relay |
 | Phone build | **GitHub Actions** (`android-apk` workflow) | This laptop has no Android SDK/JDK, so CI is the only compiler |
 | Package manager | **uv** | Fast modern Python package manager |
@@ -121,7 +121,7 @@ PARALLEL — THE PHONE (Phase 7, built)
         │
         ▼
   LLM chain: Groq → Gemini → OpenRouter  (multi-key, 3-min cooldown per spent key)
-        │                                  → 29 phone tools, run locally
+        │                                  → 30 phone tools, run locally
         │                                  → pc_* tools, relayed to the laptop
         ▼
   Android TTS / Gemini voices → speaker
@@ -264,7 +264,7 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
 - **Own LLM chain:** Groq (fast) → Gemini (fallback) → OpenRouter (last, discovers
   free tool-capable models at runtime). Comma-separated keys per field; a spent
   key cools down for three minutes.
-- **29 phone tools:** memory, notes, timers, alarms, reminders, calendar (read +
+- **30 phone tools:** memory, notes, timers, alarms, reminders, calendar (read +
   add), volume, media, flashlight, app launch, contacts/dial, settings, weather,
   web search, directions, device status, morning briefing, recipe listing/running,
   unlock-question toggle.
@@ -333,7 +333,7 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
 | `android/.../control/TriggeredQuestions.kt` + `UnlockReceiver.kt` | Unlock questions — caps, quiet hours, notification |
 | `android/.../automation/` | Recipe model, asset store, accessibility runner |
 | `android/.../brain/LlmClient.kt` + `OpenAiCompatClient.kt` + `GeminiClient.kt` + `OpenRouterClient.kt` | Providers: chain/cooldown, shared OpenAI transport, Gemini streaming + function calling, OpenRouter free-model discovery |
-| `android/.../brain/ToolRegistry.kt` | 29 phone tools, `pc_*` remote tools, lazy catalogue + `pc_find_tools` |
+| `android/.../brain/ToolRegistry.kt` | 30 phone tools, `pc_*` remote tools, lazy catalogue + `pc_find_tools` |
 | `android/.../memory/MemoryStore.kt` + `sync/` | SQLite memories + outbox, `SyncClient` (facts), `RelayClient` (tools) |
 
 ---

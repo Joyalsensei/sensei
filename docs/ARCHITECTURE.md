@@ -25,7 +25,7 @@ flowchart LR
 
     subgraph Phone["Phone (Android, Kotlin)"]
         PSTT[Android STT] --> BRAIN["PhoneBrain<br/>Groq → Gemini → OpenRouter"]
-        BRAIN --> PTOOLS["29 phone tools"]
+        BRAIN --> PTOOLS["30 phone tools"]
         BRAIN --> PC["pc_* relay tools"]
         BRAIN --> PMEM[("SQLite<br/>memories + outbox + notes")]
         BRAIN --> RECIPES["Recipe runner<br/>AccessibilityService"]
@@ -108,7 +108,7 @@ flowchart LR
     Q -->|yes| ACT[dial / open app]
     Q -->|no| P["provider chain<br/>Groq → Gemini → OpenRouter"]
     P --> CALL{tool call}
-    CALL -->|phone tool| LOCAL[29 local tools]
+    CALL -->|phone tool| LOCAL[30 local tools]
     CALL -->|"pc_* or pc_find_tools"| RELAYX["/phone/tool"]
     RELAYX --> LAPTOP[MCP tool]
     LAPTOP --> RELAYX

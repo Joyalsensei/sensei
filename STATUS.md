@@ -88,7 +88,7 @@ the Android side still has no test suite.
 - **Own brain** — Groq → Gemini → OpenRouter in that order, multi-key per
   field, 3-minute cooldown on a spent key, 512-token answers, size-capped
   history. OpenRouter discovers free tool-capable models at runtime.
-- **29 phone tools** — memory, notes, timers, alarms, reminders, calendar,
+- **30 phone tools** — memory, notes, timers, alarms, reminders, calendar,
   volume, media, flashlight, app launch, contacts/dial, settings, weather, web
   search, directions, device status, morning briefing.
 - **Every laptop tool** — the laptop's catalogue arrives on `/phone/tools` and
