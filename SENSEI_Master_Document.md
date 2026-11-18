@@ -256,7 +256,7 @@ the dashboard bind `0.0.0.0` instead of localhost.
 - [x] Local traces — `/api/traces`, per-turn latency/model/tool activity
 - [x] Phone app — see Phase 7
 - [ ] Clean GitHub README with architecture diagram + demo video — README is current (2026-11-18) and `docs/ARCHITECTURE.md` now carries real Mermaid diagrams (component map, turn sequence, fallback ladders, relay, sync, recipe flow); the demo video has a shot list in `docs/DEMO_SCRIPT.md` but is not recorded
-- [ ] Automated tests — **Python suite covers** persona, quota classification, pairing, `/phone/pair`, relay refusals and the sync merge (`tests/`), and the **Android side now has 27 JVM tests** for the recipe parser and the trigger caps, run by `android-apk` before the APK build. The brain, receivers, UI and accessibility runner still have none, so every Android change is still verified by compiling in CI and by hand on the device
+- [ ] Automated tests — **Python suite covers** persona, quota classification, pairing, `/phone/pair`, relay refusals and the sync merge (`tests/`), and the **Android side now has 43 JVM tests** for the recipe parser, the automation safety gate and the trigger rules, run by `android-apk` before the APK build. The brain, receivers, UI and accessibility runner still have none, so every Android change is still verified by compiling in CI and by hand on the device
 
 ### Phase 7 — Phone App ✅ Built (v0.30.0)
 A native Android app (`android/`) where the phone is the brain, not a remote control.
@@ -289,8 +289,9 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
   (brisk at 7 am, warmer at 8 pm, brief at midnight) and the length/phrasing
   rules to every phone prompt.
 - **Unlock questions (0.30.0):** `control/TriggeredQuestions.kt` +
-  `UnlockReceiver.kt` — a fact-based question as a notification on unlock, 4 h
-  apart, twice a day, quiet hours, silent after two ignored.
+  `UnlockReceiver.kt` — a question as a notification on unlock (a meeting that
+  just ended outranks a stored fact), 4 h apart, twice a day, quiet hours,
+  silent after two ignored.
 - **Automation recipes (0.30.0):** `automation/` — allowlisted steps from
   `assets/recipes.json`, replayed by an `AccessibilityService`; the model picks a
   recipe and fills blanks but cannot author one, and destructive recipes need an
@@ -298,8 +299,8 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
 - **Known limits:** speech recognition needs the network and Google's service;
   free tiers are per key per model; the laptop must be awake and running the
   current dashboard for `pc_*` and sync; recipes need the accessibility grant and
-  break on renamed buttons; the parser and trigger caps are tested, but the brain,
-  receivers and UI are not.
+  break on renamed buttons; the parser, gate and trigger rules are tested, but the
+  brain, receivers and UI are not.
 
 ---
 

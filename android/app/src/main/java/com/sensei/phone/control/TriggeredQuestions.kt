@@ -41,8 +41,6 @@ object TriggeredQuestions {
     private const val KEY_LAST = "triggers_last"
     private const val KEY_IGNORED = "triggers_ignored"
 
-    private const val MAX_FACT_CHARS = 120
-
     private const val CHANNEL_ID = "sensei_triggers"
     private const val NOTIFICATION_ID = 4_244
 
@@ -118,19 +116,31 @@ object TriggeredQuestions {
      */
     fun maybeAsk(context: Context, reason: String): Boolean {
         if (!due(context)) return false
-        val memory = MemoryStore(context)
-        val facts = try {
-            memory.recall("", 6)
-        } catch (e: Exception) {
-            emptyList()
-        } finally {
-            memory.close()
-        }
-        val fact = facts.firstOrNull { it.isNotBlank() }?.trim()
-            ?.take(MAX_FACT_CHARS)
-            ?: return false
 
-        notify(context, fact)
+        // A meeting that just ended beats a fact from last week: it is the one
+        // thing the user is actually still thinking about.
+        val meeting = try {
+            Agenda(context).justEnded()
+        } catch (e: Exception) {
+            null
+        }
+
+        val fact = if (meeting == null) {
+            val memory = MemoryStore(context)
+            try {
+                memory.recall("", 6).firstOrNull { it.isNotBlank() }
+            } catch (e: Exception) {
+                null
+            } finally {
+                memory.close()
+            }
+        } else {
+            null
+        }
+
+        val question = TriggerQuestion.from(meeting, fact) ?: return false
+
+        notify(context, question)
 
         val stored = prefs(context)
         val now = System.currentTimeMillis()
@@ -145,13 +155,13 @@ object TriggeredQuestions {
             .putLong(KEY_DAY, day)
             .putInt(KEY_COUNT, count + 1)
             .putLong(KEY_LAST, now)
-            .putString("triggers_reason", reason)
+            .putString("triggers_reason", if (meeting != null) "meeting" else reason)
             .apply()
         noteIgnored(context)
         return true
     }
 
-    private fun notify(context: Context, fact: String) {
+    private fun notify(context: Context, question: String) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
         manager.createNotificationChannel(
@@ -169,8 +179,8 @@ object TriggeredQuestions {
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("SENSEI has a question")
-            .setContentText(fact)
-            .setStyle(Notification.BigTextStyle().bigText("You told me: $fact How's that going?"))
+            .setContentText(question)
+            .setStyle(Notification.BigTextStyle().bigText(question))
             .setContentIntent(open)
             .setAutoCancel(true)
             .setWhen(System.currentTimeMillis())
@@ -186,6 +196,30 @@ object TriggeredQuestions {
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+}
+
+/**
+ * The sentence she asks, with no Android in sight.
+ *
+ * A just-ended meeting wins over a stored fact: it's the thing the user is
+ * still holding in their head, and "how did the stand-up go?" a quarter of an
+ * hour later is worth more than "how's the report going?" for the tenth day.
+ * When neither exists she says nothing at all — a generic "how are you" is
+ * exactly the notification people mute.
+ */
+object TriggerQuestion {
+
+    /** Longer than this and the notification is a paragraph, not a question. */
+    const val MAX_CHARS = 120
+
+    fun from(meeting: String?, fact: String?): String? {
+        val title = meeting?.trim()?.take(MAX_CHARS)
+        if (!title.isNullOrBlank()) return "How did \"$title\" go?"
+
+        val remembered = fact?.trim()?.take(MAX_CHARS)
+        if (remembered.isNullOrBlank()) return null
+        return "You told me: $remembered How's that going?"
+    }
 }
 
 /**

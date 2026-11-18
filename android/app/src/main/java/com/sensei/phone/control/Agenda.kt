@@ -67,21 +67,45 @@ class Agenda(private val context: Context) {
 
         if (events.isEmpty()) return "Nothing on your calendar $label, boss."
 
-        val lines = events.take(MAX_EVENTS).map { (title, start, allDay, place) ->
-            val whenText = if (allDay) {
+        val lines = events.take(MAX_EVENTS).map { event ->
+            val whenText = if (event.allDay) {
                 "All day"
             } else {
-                LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(start), zone)
+                LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(event.begin), zone)
                     .format(whenFormat)
             }
             val day = if (from == to) "" else
-                LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(start), zone)
+                LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(event.begin), zone)
                     .format(dateFormat) + " "
-            val where = if (place.isNullOrBlank()) "" else " at $place"
-            "- $day$whenText: $title$where"
+            val where = if (event.location.isNullOrBlank()) "" else " at ${event.location}"
+            "- $day$whenText: ${event.title}$where"
         }
         val more = if (events.size > MAX_EVENTS) "\n(and ${events.size - MAX_EVENTS} more)" else ""
         return "On your calendar $label:\n" + lines.joinToString("\n") + more
+    }
+
+    /**
+     * The meeting that just ended, if one ended within [windowMinutes].
+     *
+     * Used by the unlock question: asking "how did the stand-up go?" ten
+     * minutes after it finished is worth more than asking about a fact from
+     * last week. All-day entries are ignored — a birthday hasn't "ended", and
+     * a question about it at 9 am reads like a robot. Silent (null) when the
+     * calendar hasn't been granted, because the trigger must never turn a
+     * missing permission into a notification that says nothing.
+     */
+    fun justEnded(
+        now: Long = System.currentTimeMillis(),
+        windowMinutes: Long = JUST_ENDED_WINDOW_MIN,
+    ): String? {
+        if (!hasCalendarAccess()) return null
+        val window = windowMinutes.coerceIn(1L, 180L) * 60_000L
+        val from = now - window
+        val events = query(from, now) ?: return null
+        return events
+            .filter { !it.allDay && it.end in from..now && it.title.isNotBlank() }
+            .maxByOrNull { it.end }
+            ?.title
     }
 
     /** Events between [begin] and [end] in millis, or null if the query failed. */
@@ -93,6 +117,7 @@ class Agenda(private val context: Context) {
         val projection = arrayOf(
             CalendarContract.Instances.TITLE,
             CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
             CalendarContract.Instances.ALL_DAY,
             CalendarContract.Instances.EVENT_LOCATION,
         )
@@ -111,8 +136,9 @@ class Agenda(private val context: Context) {
                     out += Event(
                         title = title,
                         begin = cursor.getLong(1),
-                        allDay = cursor.getInt(2) != 0,
-                        location = cursor.getString(3),
+                        end = cursor.getLong(2),
+                        allDay = cursor.getInt(3) != 0,
+                        location = cursor.getString(4),
                     )
                 }
             }
@@ -134,6 +160,7 @@ class Agenda(private val context: Context) {
     private data class Event(
         val title: String,
         val begin: Long,
+        val end: Long,
         val allDay: Boolean,
         val location: String?,
     )
@@ -141,5 +168,8 @@ class Agenda(private val context: Context) {
     private companion object {
         /** Long lists are unreadable aloud; the rest is summarised as a count. */
         const val MAX_EVENTS = 8
+
+        /** An event that ended longer ago than this is history, not a question. */
+        const val JUST_ENDED_WINDOW_MIN = 45L
     }
 }

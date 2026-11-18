@@ -123,7 +123,7 @@ speaks on the phone, and borrows the laptop's tools when the laptop is there.
 | **Laptop tools** | All 63, relayed as `pc_*`. Twelve common ones ride in every prompt; `pc_find_tools` finds the rest by what you want to do (this cut the per-turn prompt from 20.6 KB to 2.5 KB). |
 | **Memory** | One store, two machines. Phone writes push to the laptop's facts and the laptop's facts pull down, throttled to once a minute, with an outbox so nothing is lost while the laptop sleeps. |
 | **Speech** | Android STT/TTS by default; Gemini voices available with a Gemini key; any installed speech engine (Kokoro, Piper, sherpa-onnx) can be picked as the engine. |
-| **She asks first** | A daily check-in built from a fact you gave her, plus unlock questions: after a 4 h gap, twice a day at most, quiet 9 pm–8 am, silent after two ignored. Say "stop asking me things when I unlock" to turn it off. |
+| **She asks first** | A daily check-in built from a fact you gave her, plus unlock questions: after a 4 h gap, twice a day at most, quiet 9 pm–8 am, silent after two ignored. A meeting that just ended outranks the fact. Say "stop asking me things when I unlock" to turn it off. |
 | **Automation, not autonomy** | Named recipes in `assets/recipes.json` replay a fixed list of accessibility taps (open app → search → type → send). The model chooses *which* recipe and fills blanks; it cannot author one, and a send/pay/delete step needs your spoken yes first. |
 
 **To set it up:**
@@ -251,7 +251,8 @@ sensei/
 
 Open work, in order of value: on-device confirmation of the 0.30.0 features
 (unlock questions, recipes, orb), tests for the Android brain and receivers (the
-recipe parser and trigger caps are covered), and semantic memory when RAM allows.
+recipe parser, safety gate and trigger rules are covered), and semantic memory
+when RAM allows.
 Wake-by-name was deliberately dropped (2026-11-18). `STATUS.md` is the live list.
 
 ---

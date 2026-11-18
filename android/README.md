@@ -46,7 +46,9 @@ Current build: **0.30.0** (`versionCode` 30, `app/build.gradle.kts`).
 - **Unlock questions.** Pick the phone up and she may already have something
   waiting — a notification, not speech, built from a real fact. Four hours
   between questions, two a day at most, quiet hours shared with the check-in,
-  and it stops after two ignored. "Stop asking me things when I unlock" ends it.
+  and it stops after two ignored. A calendar event that just ended outranks the
+  stored fact ("how did the stand-up go?"). "Stop asking me things when I
+  unlock" ends it.
 - **Automation recipes.** A named, recorded list of taps in one app (message
   Mum, search YouTube) replayed through an accessibility service. The model can
   choose a recipe and fill its blanks but cannot write one; a send/pay/delete
@@ -99,8 +101,8 @@ failing task and `e:` lines are the whole error report.
 
 ## Tests
 
-The recipe parser and the unlock-question caps are plain JVM code, so they run
-without a device or an emulator:
+The recipe parser, the automation safety gate and the unlock-question rules are
+plain JVM code, so they run without a device or an emulator (43 cases):
 
 ```bash
 cd android && gradle :app:testDebugUnitTest

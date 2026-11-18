@@ -21,9 +21,9 @@ Where this file and the code disagree, the code wins.
 | Phone ↔ laptop relay + memory sync | Implemented, laptop side verified | Low until you sync once |
 | Personality (time-of-day tone, brevity, phrasing) | Built, tested | Medium |
 | Python tests (`tests/`, stdlib unittest) | Persona, quota classification, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping | Medium — 8 files, 75 cases |
-| Daily check-in + unlock questions | Built, not yet run on a device | Low |
+| Daily check-in + unlock questions (incl. after-meeting) | Built, not yet run on a device | Low |
 | Automation recipes | Built, **never run on hardware** | Low until you grant accessibility |
-| Android unit tests | Recipe parser + trigger caps (27 JVM cases) | Medium — ran locally, CI runs them now |
+| Android unit tests | Recipe parser, safety gate, trigger caps, question choice (43 JVM cases) | Medium — ran locally, CI runs them now |
 | Always-on-top orb (`sensei-agent orb`) | Built | Medium — Tkinter, no new dependency |
 
 Overall: **~90% for daily use, ~85% against the original plan.** The shortfall is
@@ -44,13 +44,16 @@ the Android side still has no test suite.
   busy / dead / overflow classification and cooldowns) and `test_orb_window.py`
   (state → colour, stale file → offline), alongside the existing pairing, relay
   and sync tests.
-- **Android unit tests** — `android/app/src/test/`: 27 cases over the recipe
-  parser (allowlist, placeholders, step cap, refusals) and the trigger caps,
-  which were pulled into a pure `TriggerRules` object so they run on a plain
-  JVM. `android-apk` runs `:app:testDebugUnitTest` before it builds the APK.
+- **Android unit tests** — `android/app/src/test/`: 43 cases over the recipe
+  parser (allowlist, placeholders, step cap, refusals), the automation safety
+  gate (accessibility, confirmation, blanks), the trigger caps and the choice
+  between a just-ended meeting and a stored fact. The rules were pulled into
+  pure objects (`TriggerRules`, `TriggerQuestion`, `AutomationGate`) so they run
+  on a plain JVM; `android-apk` runs `:app:testDebugUnitTest` before the APK.
 - **Unlock questions** — `TriggeredQuestions.kt` + `UnlockReceiver.kt`: a fact-
   based question on unlock, 4 h apart, twice a day, quiet hours, silent after two
-  ignored, notification only. `set_triggered_questions` turns it off by voice.
+  ignored, notification only. A meeting that just ended outranks the stored
+  fact ("how did the stand-up go?"). `set_triggered_questions` turns it off by voice.
 - **Orb** — `sensei-agent orb`: frameless, always-on-top, drag to move, click to
   open the HUD, colour from the state file, stale state reads as offline.
 - **Recipes** — `automation/`: allowlisted steps from `assets/recipes.json`
@@ -127,7 +130,7 @@ Ordered by what's worth doing next, not by what's easiest.
 | 2 | **Restart the laptop's `console`/`standby`** | A dashboard from a previous session answers `/phone/tools` with 404, so the relay looks broken while the code is fine | 1 command | you |
 | 3 | **Grant accessibility (Settings → Accessibility → SENSEI)** | Without it `run_recipe` honestly refuses; with it, recipes are live | 1 min | you |
 | 4 | **Record the demo video** | The shot list is written (`docs/DEMO_SCRIPT.md`); the recording needs your screen, voice and phone | ~1 h | you |
-| 5 | **Android tests, the rest** | Recipes and the trigger caps now have 27 plain-JVM tests that run in CI. The brain, receivers, UI and accessibility runner still have none, and none of it can be exercised without a device | days | me |
+| 5 | **Android tests, the rest** | 43 plain-JVM tests now cover the parser, the automation safety gate, the trigger caps and the question choice, and run in CI. The brain, receivers, UI and accessibility runner still have none, and none of it can be exercised without a device | days | me |
 | 6 | **Semantic memory (vectors)** | Keyword recall misses paraphrases. Deliberately deferred on a 4 GB laptop | 1 day | me |
 | 7 | **ElevenLabs tier** | A key in `.env` was rejected by the server, so that tier is dead weight | 5 min | you |
 
@@ -171,8 +174,8 @@ which are timers, not curiosity. What's needed:
   report's going every evening at seven" (tool `set_check_in`).
 - **Triggered questions (built 2026-11-18, unlock only).** On unlock a question
   is drafted from memory and posted as a notification — capped, quiet-hours
-  aware, silent after two ignored. Still open: **arriving home** (needs location)
-  and **after a meeting ends** (needs the calendar read on the phone).
+  aware, silent after two ignored, and prefers a meeting that just ended over a
+  stored fact. Still open: **arriving home** (needs location).
 - **True "she's listening for her name" (needs the trained model + a foreground
   service).** Battery cost, and Android kills background mics aggressively; this
   is the last 10% that costs the most.

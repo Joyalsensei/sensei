@@ -162,19 +162,17 @@ object AutomationRunner {
         values: Map<String, String>,
         confirmed: Boolean,
     ): String = withContext(Dispatchers.Default) {
+        AutomationGate.refusal(
+            recipe = recipe,
+            values = values,
+            confirmed = confirmed,
+            accessibilityReady = AutomationService.isReady(),
+        )?.let { return@withContext it }
+
+        // The gate just checked this; null means the service stopped between
+        // the check and here, which must refuse rather than pretend.
         val service = AutomationService.instance
-            ?: return@withContext "Accessibility is off, so I can't tap through that app. " +
-                "Turn SENSEI on in Settings, Accessibility, and ask me again."
-
-        if (recipe.destructive && !confirmed) {
-            return@withContext "That one can send something, so I need a yes first. " +
-                "Say \"yes, run it\" and I will."
-        }
-
-        val missing = recipe.missing(values)
-        if (missing.isNotEmpty()) {
-            return@withContext "I need the ${missing.joinToString(" and ")} for that one."
-        }
+            ?: return@withContext "The accessibility service went away. Ask me again."
 
         val launch = context.packageManager.getLaunchIntentForPackage(recipe.app)
             ?: return@withContext "I couldn't find that app on this phone."
@@ -192,4 +190,37 @@ object AutomationRunner {
     }
 
     private const val STARTUP_PAUSE_MS = 1_200L
+}
+
+/**
+ * The three things that have to be true before a recipe may touch the phone,
+ * with no Android in the way so they can be tested on a plain JVM.
+ *
+ * Returns the sentence to speak when the run is refused, or `null` to allow it.
+ * Order matters: the accessibility grant is about what's possible, the
+ * confirmation is about what's permitted, and the blanks are about what's
+ * missing — a user should hear the most fundamental reason first.
+ */
+object AutomationGate {
+
+    fun refusal(
+        recipe: Recipe,
+        values: Map<String, String>,
+        confirmed: Boolean,
+        accessibilityReady: Boolean,
+    ): String? {
+        if (!accessibilityReady) {
+            return "Accessibility is off, so I can't tap through that app. " +
+                "Turn SENSEI on in Settings, Accessibility, and ask me again."
+        }
+        if (recipe.destructive && !confirmed) {
+            return "That one can send something, so I need a yes first. " +
+                "Say \"yes, run it\" and I will."
+        }
+        val missing = recipe.missing(values)
+        if (missing.isNotEmpty()) {
+            return "I need the ${missing.joinToString(" and ")} for that one."
+        }
+        return null
+    }
 }
