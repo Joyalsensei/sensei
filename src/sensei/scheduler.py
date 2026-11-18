@@ -48,7 +48,10 @@ _CRON_FIELDS = (
     ("hour", 0, 23),
     ("day-of-month", 1, 31),
     ("month", 1, 12),
-    ("day-of-week", 0, 6),  # 0 = Sunday, 7 also accepted as Sunday
+    # 0 = Sunday. 7 is accepted as an alias and normalised to 0 after
+    # parsing — the range has to admit it here, or "0 9 * * 7" parses to an
+    # empty set and the task silently never fires.
+    ("day-of-week", 0, 7),
 )
 
 
@@ -107,9 +110,9 @@ def _parse_cron(expr: str) -> tuple[set[int], set[int], set[int], set[int], set[
         for field, (name, low, high) in zip(fields, _CRON_FIELDS)
     )
     minutes, hours, doms, months, dows = parsed
-    # Both 0 and 7 mean Sunday in the wild.
+    # Both 0 and 7 mean Sunday in the wild; the matcher only knows 0.
     if 7 in dows:
-        dows = (dows - {7}) | {0}
+        dows = {0 if value == 7 else value for value in dows}
     return minutes, hours, doms, months, dows
 
 

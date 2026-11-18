@@ -256,7 +256,7 @@ the dashboard bind `0.0.0.0` instead of localhost.
 - [x] Local traces — `/api/traces`, per-turn latency/model/tool activity
 - [x] Phone app — see Phase 7
 - [ ] Clean GitHub README with architecture diagram + demo video — README is current (2026-11-18) and `docs/ARCHITECTURE.md` now carries real Mermaid diagrams (component map, turn sequence, fallback ladders, relay, sync, recipe flow); the demo video has a shot list in `docs/DEMO_SCRIPT.md` but is not recorded
-- [ ] Automated tests — **Python suite covers** persona, quota classification, pairing, `/phone/pair`, relay refusals and the sync merge (`tests/`), and the **Android side now has 43 JVM tests** for the recipe parser, the automation safety gate and the trigger rules, run by `android-apk` before the APK build. The brain, receivers, UI and accessibility runner still have none, so every Android change is still verified by compiling in CI and by hand on the device
+- [ ] Automated tests — **Python suite covers** persona, quota classification, memory extraction, the scheduler, pairing, `/phone/pair`, relay refusals and the sync merge (`tests/`), and the **Android side now has 43 JVM tests** for the recipe parser, the automation safety gate and the trigger rules, run by `android-apk` before the APK build. The brain, receivers, UI and accessibility runner still have none, so every Android change is still verified by compiling in CI and by hand on the device
 
 ### Phase 7 — Phone App ✅ Built (v0.30.0)
 A native Android app (`android/`) where the phone is the brain, not a remote control.
@@ -293,7 +293,8 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
   just ended outranks a stored fact), 4 h apart, twice a day, quiet hours,
   silent after two ignored.
 - **Automation recipes (0.30.0):** `automation/` — allowlisted steps from
-  `assets/recipes.json`, replayed by an `AccessibilityService`; the model picks a
+  `assets/recipes.json` (eight shipped: WhatsApp ×2, Telegram, YouTube, Spotify,
+  Netflix, Instagram, Maps), replayed by an `AccessibilityService`; the model picks a
   recipe and fills blanks but cannot author one, and destructive recipes need an
   explicit confirmation. Tools: `list_recipes`, `run_recipe`.
 - **Known limits:** speech recognition needs the network and Google's service;

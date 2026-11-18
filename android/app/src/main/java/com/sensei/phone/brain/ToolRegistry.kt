@@ -151,9 +151,11 @@ class ToolRegistry(
             scope = ToolScope.BOTH,
             parameters = objectSchema(
                 "name" to "Recipe name from list_recipes, e.g. message_mum.",
-                "message" to "Text that fills the recipe's blank, when it has one.",
+                "message" to "Text that fills the recipe's message blank, when it has one.",
+                "contact" to "Who to message, for recipes that take a contact name.",
+                "query" to "What to search for, for search recipes.",
                 "confirm" to "Type yes only after the user has agreed to the send/pay/delete.",
-                optional = setOf("message", "confirm"),
+                optional = setOf("message", "contact", "query", "confirm"),
             ),
         ) { args ->
             val recipe = RecipeStore.find(context, args.optString("name"))
@@ -163,7 +165,11 @@ class ToolRegistry(
                 AutomationRunner.run(
                     context = context,
                     recipe = recipe,
-                    values = mapOf("message" to args.optString("message"), "query" to args.optString("message")),
+                    values = mapOf(
+                        "message" to args.optString("message"),
+                        "contact" to args.optString("contact"),
+                        "query" to args.optString("query"),
+                    ),
                     confirmed = args.optString("confirm").trim().equals("yes", true),
                 )
             }

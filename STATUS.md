@@ -20,9 +20,9 @@ Where this file and the code disagree, the code wins.
 | Phone app 0.30.0 | Built, installable | **Medium** — I have never seen it run |
 | Phone ↔ laptop relay + memory sync | Implemented, laptop side verified | Low until you sync once |
 | Personality (time-of-day tone, brevity, phrasing) | Built, tested | Medium |
-| Python tests (`tests/`, stdlib unittest) | Persona, quota classification, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping | Medium — 8 files, 75 cases |
+| Python tests (`tests/`, stdlib unittest) | Persona, quota classification, memory extraction, scheduler/cron, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping | Medium — 10 files, 122 cases |
 | Daily check-in + unlock questions (incl. after-meeting) | Built, not yet run on a device | Low |
-| Automation recipes | Built, **never run on hardware** | Low until you grant accessibility |
+| Automation recipes | 8 recipes (WhatsApp ×2, Telegram, YouTube, Spotify, Netflix, Instagram, Maps), **never run on hardware** | Low until you grant accessibility |
 | Android unit tests | Recipe parser, safety gate, trigger caps, question choice (43 JVM cases) | Medium — ran locally, CI runs them now |
 | Always-on-top orb (`sensei-agent orb`) | Built | Medium — Tkinter, no new dependency |
 
@@ -44,6 +44,10 @@ the Android side still has no test suite.
   busy / dead / overflow classification and cooldowns) and `test_orb_window.py`
   (state → colour, stale file → offline), alongside the existing pairing, relay
   and sync tests.
+- **More coverage** — `test_memory_extractor.py` (fact-line parsing, injection
+  trust, submit gates, per-fact failures) and `test_scheduler.py` (cron
+  arithmetic, interval no-burst, once/disable, store housekeeping) — the
+  scheduler tests found a real bug: Sunday written as `7` never fired.
 - **Android unit tests** — `android/app/src/test/`: 43 cases over the recipe
   parser (allowlist, placeholders, step cap, refusals), the automation safety
   gate (accessibility, confirmation, blanks), the trigger caps and the choice
@@ -58,7 +62,8 @@ the Android side still has no test suite.
   open the HUD, colour from the state file, stale state reads as offline.
 - **Recipes** — `automation/`: allowlisted steps from `assets/recipes.json`
   replayed by an accessibility service, with a confirmation gate on destructive
-  recipes. Tools: `list_recipes`, `run_recipe`.
+  recipes. Tools: `list_recipes`, `run_recipe`. Eight shipped: WhatsApp (Mum +
+  any contact), Telegram, YouTube, Spotify, Netflix, Instagram, Maps directions.
 - **Docs** — `docs/ARCHITECTURE.md` (Mermaid: components, turn sequence,
   ladders, relay, sync, recipes) and `docs/DEMO_SCRIPT.md` (shot-by-shot).
 

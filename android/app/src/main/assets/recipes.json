@@ -18,6 +18,37 @@
       ]
     },
     {
+      "name": "whatsapp_message",
+      "title": "Message anyone on WhatsApp",
+      "app": "com.whatsapp",
+      "destructive": true,
+      "steps": [
+        { "type": "wait", "ms": 1500 },
+        { "type": "tap", "text": "Search" },
+        { "type": "type", "text": "{{contact}}" },
+        { "type": "wait", "ms": 900 },
+        { "type": "tap", "text": "{{contact}}" },
+        { "type": "tap", "text": "Message" },
+        { "type": "type", "text": "{{message}}" },
+        { "type": "send", "text": "Send" }
+      ]
+    },
+    {
+      "name": "telegram_message",
+      "title": "Message someone on Telegram",
+      "app": "org.telegram.messenger",
+      "destructive": true,
+      "steps": [
+        { "type": "wait", "ms": 1500 },
+        { "type": "tap", "text": "Search" },
+        { "type": "type", "text": "{{contact}}" },
+        { "type": "wait", "ms": 900 },
+        { "type": "tap", "text": "{{contact}}" },
+        { "type": "type", "text": "{{message}}" },
+        { "type": "send", "text": "Send" }
+      ]
+    },
+    {
       "name": "youtube_search",
       "title": "Search YouTube",
       "app": "com.google.android.youtube",
@@ -30,6 +61,28 @@
       ]
     },
     {
+      "name": "spotify_search",
+      "title": "Search Spotify",
+      "app": "com.spotify.music",
+      "destructive": false,
+      "steps": [
+        { "type": "wait", "ms": 1500 },
+        { "type": "tap", "text": "Search" },
+        { "type": "type", "text": "{{query}}" }
+      ]
+    },
+    {
+      "name": "netflix_search",
+      "title": "Search Netflix",
+      "app": "com.netflix.mediaclient",
+      "destructive": false,
+      "steps": [
+        { "type": "wait", "ms": 1500 },
+        { "type": "tap", "text": "Search" },
+        { "type": "type", "text": "{{query}}" }
+      ]
+    },
+    {
       "name": "instagram_search",
       "title": "Search Instagram",
       "app": "com.instagram.android",
@@ -38,6 +91,19 @@
         { "type": "wait", "ms": 1500 },
         { "type": "tap", "text": "Search" },
         { "type": "type", "text": "{{query}}" }
+      ]
+    },
+    {
+      "name": "maps_directions",
+      "title": "Start directions in Google Maps",
+      "app": "com.google.android.apps.maps",
+      "destructive": false,
+      "steps": [
+        { "type": "wait", "ms": 1500 },
+        { "type": "tap", "text": "Search here" },
+        { "type": "type", "text": "{{query}}" },
+        { "type": "wait", "ms": 900 },
+        { "type": "tap", "text": "Directions" }
       ]
     }
   ]

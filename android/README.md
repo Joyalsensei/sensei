@@ -49,8 +49,9 @@ Current build: **0.30.0** (`versionCode` 30, `app/build.gradle.kts`).
   and it stops after two ignored. A calendar event that just ended outranks the
   stored fact ("how did the stand-up go?"). "Stop asking me things when I
   unlock" ends it.
-- **Automation recipes.** A named, recorded list of taps in one app (message
-  Mum, search YouTube) replayed through an accessibility service. The model can
+- **Automation recipes.** A named, recorded list of taps in one app (WhatsApp and
+  Telegram messages, YouTube / Spotify / Netflix / Instagram / Maps search)
+  replayed through an accessibility service. The model can
   choose a recipe and fill its blanks but cannot write one; a send/pay/delete
   step refuses to run until you say yes. Needs Settings → Accessibility →
   SENSEI. A changed screen breaks a recipe — she names the step she couldn't
