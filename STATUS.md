@@ -1,6 +1,6 @@
 # SENSEI — Status
 
-The honest state of the project: what works, what doesn't, what's next, andhow to check each claim yourself. Updated **2026-11-18**, phone build **0.30.0**.
+The honest state of the project: what works, what doesn't, what's next, and how to check each claim yourself. Updated **2026-11-18**, phone build **0.30.0**.
 
 Where this file and the code disagree, the code wins.
 
@@ -20,7 +20,7 @@ Where this file and the code disagree, the code wins.
 | Phone app 0.30.0 | Built, installable | **Medium** — I have never seen it run |
 | Phone ↔ laptop relay + memory sync | Implemented, laptop side verified | Low until you sync once |
 | Personality (time-of-day tone, brevity, phrasing) | Built, tested | Medium |
-| Python tests (`tests/`, stdlib unittest) | Persona, quota classification, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping | Medium — 6 files, 40+ cases |
+| Python tests (`tests/`, stdlib unittest) | Persona, quota classification, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping | Medium — 8 files, 75 cases |
 | Daily check-in + unlock questions | Built, not yet run on a device | Low |
 | Automation recipes | Built, **never run on hardware** | Low until you grant accessibility |
 | Always-on-top orb (`sensei-agent orb`) | Built | Medium — Tkinter, no new dependency |
@@ -149,10 +149,11 @@ Yes, three ways, in ascending order of risk:
    unverifiable, and it will eventually tap the wrong thing. **Not recommended**
    for anything involving money, messages or settings.
 
-The honest recommendation: **recipes, not autonomy.** Add a `recipes/` folder of
-named step lists, let the model pick by name, and make every destructive step
-(send, pay, delete) require your spoken confirmation. That gives the capability
-without the class of failure you're worried about.
+**Built 2026-11-18 — recipes, not autonomy.** `android/.../automation/` reads
+named step lists from `assets/recipes.json`; the model picks one and fills its
+blanks, never improvising a tap, and every destructive step (send, pay, delete)
+refuses to run without your spoken confirmation. Still open: more recipes, and
+running one on the device.
 
 ### "She initiates today — can she ask me things?"
 
@@ -163,9 +164,10 @@ which are timers, not curiosity. What's needed:
   stored fact ("You said you'd finish the report — how's it going?"), inside
   quiet hours, silent after two ignored in a row. Set by voice: "ask me how the
   report's going every evening at seven" (tool `set_check_in`).
-- **Triggered questions (medium).** On unlock, on arriving home, after a meeting
-  ends: a question is drafted from memory and posted as a notification with a
-  Talk button. No always-on mic needed.
+- **Triggered questions (built 2026-11-18, unlock only).** On unlock a question
+  is drafted from memory and posted as a notification — capped, quiet-hours
+  aware, silent after two ignored. Still open: **arriving home** (needs location)
+  and **after a meeting ends** (needs the calendar read on the phone).
 - **True "she's listening for her name" (needs the trained model + a foreground
   service).** Battery cost, and Android kills background mics aggressively; this
   is the last 10% that costs the most.
