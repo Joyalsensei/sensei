@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SENSEI</string>
+    <!-- Shown on Android's accessibility settings screen. It has to say
+         plainly what the permission is for, because it is a scary-looking
+         grant and the answer is narrow: replay fixed taps in named recipes. -->
+    <string name="accessibility_description">Lets SENSEI run the automation recipes you ask for — open an app, tap a named button, type text. It never reads your screen on its own, and nothing leaves the phone.</string>
 </resources>

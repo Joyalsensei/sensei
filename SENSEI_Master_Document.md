@@ -2,7 +2,7 @@
 
 A voice-activated personal AI assistant inspired by J.A.R.V.I.S./F.R.I.D.A.Y. from Iron Man. Built from scratch as a real engineering project.
 
-> **Doc status:** Updated 2026-11-17 to reflect the current code: voice ladder, Gemini quota guard, Groq STT guard, PocketTTS "jane", the HUD, standby/wake-word plumbing, and the Android phone app (0.29.0). Where this document and the code disagree, **the code is the source of truth**.
+> **Doc status:** Updated 2026-11-18 to reflect the current code: voice ladder, Gemini quota guard, Groq STT guard, PocketTTS "jane", the HUD, standby plumbing, the Android phone app (0.30.0), the personality layer, triggered questions, automation recipes and the always-on-top orb. Where this document and the code disagree, **the code is the source of truth**.
 
 ---
 
@@ -36,7 +36,7 @@ SENSEI is not a chatbot with a microphone. It is a personal AI that operates lik
 | Memory — retrieval | **Keyword search** (no embeddings — deliberate, keeps RAM/CPU ~0 on this laptop) | `search_facts` + a small recent-facts digest injected into prompts |
 | Backend | **FastAPI** (already a transitive dep) | Dashboard backend + the token-guarded phone surface — built |
 | Frontend | **HTML/CSS/JS** (single page, WebSocket live events + 5s fallback poll) | Dark HUD with animated orb — built |
-| Phone app | **Kotlin / Android** — `SpeechRecognizer`, `TextToSpeech`, OkHttp, SQLite, no SDK-heavy deps | Own brain (Groq → Gemini → OpenRouter), 26 native tools, full laptop relay — built (v0.29.0) |
+| Phone app | **Kotlin / Android** — `SpeechRecognizer`, `TextToSpeech`, OkHttp, SQLite, no SDK-heavy deps | Own brain (Groq → Gemini → OpenRouter), 29 phone tools, full laptop relay — built (v0.30.0) |
 | Phone transport | Tailscale tailnet → the dashboard's `/phone/*` endpoints, guarded by `SENSEI_PHONE_TOKEN` | Memory sync + laptop tool catalogue + relay |
 | Phone build | **GitHub Actions** (`android-apk` workflow) | This laptop has no Android SDK/JDK, so CI is the only compiler |
 | Package manager | **uv** | Fast modern Python package manager |
@@ -121,7 +121,7 @@ PARALLEL — THE PHONE (Phase 7, built)
         │
         ▼
   LLM chain: Groq → Gemini → OpenRouter  (multi-key, 3-min cooldown per spent key)
-        │                                  → 26 phone tools, run locally
+        │                                  → 29 phone tools, run locally
         │                                  → pc_* tools, relayed to the laptop
         ▼
   Android TTS / Gemini voices → speaker
@@ -247,26 +247,27 @@ the dashboard bind `0.0.0.0` instead of localhost.
 - [x] Markets/trading data — `tools/breadth.py` (quotes, market summary, cached GitHub-facing calls)
 - [x] GitHub activity — `tools/breadth.py`
 - [x] Calendar awareness — Google Calendar tools + ambient "your meeting starts in 10 minutes" nudge
-- [ ] Personality tuning for warmth and adaptiveness — **open**. The persona lives in `voice_agent.py`'s system prompt; making it adaptive (time of day, mood, how much the user is talking) is still to do.
+- [x] **Personality tuning — built 2026-11-18**: `src/sensei/persona.py` (and its phone twin `brain/Persona.kt`) appends a time-band block to the system prompt — late night / early morning / morning / afternoon / evening / night — with match-the-user's-length, reuse-their-words, one-dry-remark and no-filler-opener rules. Pure and clock-injectable, covered by `tests/test_persona.py`; `SENSEI_PERSONA=off` disables it.
 - [ ] Semantic memory recall — deliberately deferred (see Phase 3)
 
 ### Phase 6 — Polish & Resume-Ready 🚧 In progress
 - [x] Web dashboard with dark theme and animated orb — **built**: `sensei-agent dashboard` → http://127.0.0.1:8090 (conversation, memory, system, calendar, agenda panels, live WebSocket events, read-only)
-- [x] FRIDAY Steps 1+2 — background SENSEI + wake word — **built**: `standby.py` (modes ambient/session/quiet, Caps Lock talk-toggle w/ LED, agent spawn/kill, mic handoff, singleton pid lock, idle watchdog) + `wake_word.py` (openWakeWord "SENSEI" listener, model from `models/sensei.onnx` / `SENSEI_WAKE_MODEL`). The listener is wired and degrades gracefully; **the custom model itself is still the one open item** — a ~1 h openWakeWord Colab job (`examples/record_wake_samples.py` prepares the samples)
+- [x] FRIDAY Steps 1+2 — background SENSEI + wake word — **built**: `standby.py` (modes ambient/session/quiet, Caps Lock talk-toggle w/ LED, agent spawn/kill, mic handoff, singleton pid lock, idle watchdog) + `wake_word.py` (openWakeWord "SENSEI" listener, model from `models/sensei.onnx` / `SENSEI_WAKE_MODEL`). The listener is wired and degrades gracefully; the custom model was **deliberately dropped on 2026-11-18** (user decision, no wake-word wanted) — Caps Lock is the trigger, and `examples/record_wake_samples.py` remains for anyone who wants to train one
 - [x] Local traces — `/api/traces`, per-turn latency/model/tool activity
 - [x] Phone app — see Phase 7
-- [ ] Clean GitHub README with architecture diagram + demo video — README is now current (2026-11-17); the diagram is ASCII and the demo video is not recorded
-- [ ] Automated tests — **none yet** (Python or Android). Every Android change is verified by compiling in CI and by hand on the device
+- [ ] Clean GitHub README with architecture diagram + demo video — README is current (2026-11-18) and `docs/ARCHITECTURE.md` now carries real Mermaid diagrams (component map, turn sequence, fallback ladders, relay, sync, recipe flow); the demo video has a shot list in `docs/DEMO_SCRIPT.md` but is not recorded
+- [ ] Automated tests — **Python suite covers** persona, quota classification, pairing, `/phone/pair`, relay refusals and the sync merge (`tests/`). The Android side still has no tests, and every Android change is verified by compiling in CI and by hand on the device
 
-### Phase 7 — Phone App ✅ Built (v0.29.0)
+### Phase 7 — Phone App ✅ Built (v0.30.0)
 A native Android app (`android/`) where the phone is the brain, not a remote control.
 
 - **Own LLM chain:** Groq (fast) → Gemini (fallback) → OpenRouter (last, discovers
   free tool-capable models at runtime). Comma-separated keys per field; a spent
   key cools down for three minutes.
-- **26 phone tools:** memory, notes, timers, alarms, reminders, calendar (read +
+- **29 phone tools:** memory, notes, timers, alarms, reminders, calendar (read +
   add), volume, media, flashlight, app launch, contacts/dial, settings, weather,
-  web search, directions, device status, morning briefing.
+  web search, directions, device status, morning briefing, recipe listing/running,
+  unlock-question toggle.
 - **The whole laptop, when it's there:** the laptop publishes its catalogue on
   `/phone/tools`; the phone registers all 63 as `pc_*` (the prefix keeps the
   phone's `search_web` from being shadowed by the laptop's browser version) and
@@ -284,9 +285,20 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
   secret is never typed on a phone keyboard.
 - **Voices:** Android STT/TTS by default, Gemini voices with a Gemini key, and any
   installed speech engine (Kokoro / Piper / sherpa-onnx apps) selectable.
+- **Personality (0.30.0):** `brain/Persona.kt` adds the time-of-day tone block
+  (brisk at 7 am, warmer at 8 pm, brief at midnight) and the length/phrasing
+  rules to every phone prompt.
+- **Unlock questions (0.30.0):** `control/TriggeredQuestions.kt` +
+  `UnlockReceiver.kt` — a fact-based question as a notification on unlock, 4 h
+  apart, twice a day, quiet hours, silent after two ignored.
+- **Automation recipes (0.30.0):** `automation/` — allowlisted steps from
+  `assets/recipes.json`, replayed by an `AccessibilityService`; the model picks a
+  recipe and fills blanks but cannot author one, and destructive recipes need an
+  explicit confirmation. Tools: `list_recipes`, `run_recipe`.
 - **Known limits:** speech recognition needs the network and Google's service;
   free tiers are per key per model; the laptop must be awake and running the
-  current dashboard for `pc_*` and sync; **no automated tests**.
+  current dashboard for `pc_*` and sync; recipes need the accessibility grant and
+  break on renamed buttons; **no Android tests**.
 
 ---
 
@@ -294,6 +306,8 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
 
 | File | Role |
 |---|---|
+| `src/sensei/persona.py` | Time-aware personality block (tone, brevity, phrasing) |
+| `src/sensei/orb_window.py` | Always-on-top frameless orb window (`sensei-agent orb`) |
 | `src/sensei/voice_agent.py` | Core voice loop (LiveKit Agent), system prompt, pipeline wiring |
 | `src/sensei/config.py` | Env/config loading (`.env` wins over shell vars) |
 | `src/sensei/llm_guard.py` | `QuotaGuardLLM` — Gemini model rotation + parking |
@@ -315,8 +329,11 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
 | `src/sensei/wake_word.py` | openWakeWord "SENSEI" listener |
 | `android/app/src/main/java/com/sensei/phone/MainActivity.kt` | Screen, insets, permissions, turn flow, relay + sync, bubbles, orb |
 | `android/.../brain/PhoneBrain.kt` | Agent loop, history trimming, system prompt |
+| `android/.../brain/Persona.kt` | Time-of-day tone block for the phone prompt |
+| `android/.../control/TriggeredQuestions.kt` + `UnlockReceiver.kt` | Unlock questions — caps, quiet hours, notification |
+| `android/.../automation/` | Recipe model, asset store, accessibility runner |
 | `android/.../brain/LlmClient.kt` + `OpenAiCompatClient.kt` + `GeminiClient.kt` + `OpenRouterClient.kt` | Providers: chain/cooldown, shared OpenAI transport, Gemini streaming + function calling, OpenRouter free-model discovery |
-| `android/.../brain/ToolRegistry.kt` | 26 phone tools, `pc_*` remote tools, lazy catalogue + `pc_find_tools` |
+| `android/.../brain/ToolRegistry.kt` | 29 phone tools, `pc_*` remote tools, lazy catalogue + `pc_find_tools` |
 | `android/.../memory/MemoryStore.kt` + `sync/` | SQLite memories + outbox, `SyncClient` (facts), `RelayClient` (tools) |
 
 ---
@@ -346,5 +363,5 @@ As you build each phase, you learn the underlying concepts:
 - Smart home integration
 - Always-on device (Raspberry Pi)
 - Deterministic in-app automation recipes (accessibility macros with an allowlist)
-- Proactive check-ins: she asks the first question, within quiet hours
+- Proactive check-ins: **built** — daily check-in plus unlock questions, within quiet hours, capped and self-silencing
 - Test coverage for the relay, the sync merge and the Android brain

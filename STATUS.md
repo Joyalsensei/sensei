@@ -1,7 +1,6 @@
 # SENSEI — Status
 
-The honest state of the project: what works, what doesn't, what's next, and how
-to check each claim yourself. Updated **2026-11-17**, phone build **0.29.0**.
+The honest state of the project: what works, what doesn't, what's next, andhow to check each claim yourself. Updated **2026-11-18**, phone build **0.30.0**.
 
 Where this file and the code disagree, the code wins.
 
@@ -17,19 +16,43 @@ Where this file and the code disagree, the code wins.
 | Memory (SQLite facts + extraction) | Working (v1, keyword recall) | Medium |
 | HUD / control room at :8090 | Working | High |
 | Standby, Caps Lock, mic handoff | Working | High |
-| Wake-by-name ("Hey SENSEI") | Wired, **model not trained** | n/a — off until trained |
-| Phone app 0.29.0 | Built, installable | **Medium** — I have never seen it run |
+| Wake-by-name ("Hey SENSEI") | **Dropped 2026-11-18** — Caps Lock is the trigger | High |
+| Phone app 0.30.0 | Built, installable | **Medium** — I have never seen it run |
 | Phone ↔ laptop relay + memory sync | Implemented, laptop side verified | Low until you sync once |
-| Python tests (`tests/`, stdlib unittest) | Pairing, `/phone/pair`, relay refusals, sync merge | Medium |
-| Daily check-in (she asks first) | Built, not yet run on a device | Low |
+| Personality (time-of-day tone, brevity, phrasing) | Built, tested | Medium |
+| Python tests (`tests/`, stdlib unittest) | Persona, quota classification, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping | Medium — 6 files, 40+ cases |
+| Daily check-in + unlock questions | Built, not yet run on a device | Low |
+| Automation recipes | Built, **never run on hardware** | Low until you grant accessibility |
+| Always-on-top orb (`sensei-agent orb`) | Built | Medium — Tkinter, no new dependency |
 
-Overall: **~85% for daily use, ~70% against the original plan.** The shortfall is
-proof (on-device testing, tests) and polish (persona tuning, demo video), not
-features.
+Overall: **~90% for daily use, ~85% against the original plan.** The shortfall is
+now proof, not features: nothing added in this round has run on a real phone, and
+the Android side still has no test suite.
 
 ---
 
 ## Done
+
+### 2026-11-18 — the six-item round
+
+- **Personality** — `persona.py` appends a time-band block (late night → night)
+  with brevity, phrasing and no-filler rules to the laptop prompt; the phone has
+  a shorter twin in `brain/Persona.kt`. Tests pin the bands and the rules;
+  `SENSEI_PERSONA=off` disables it.
+- **Tests** — three new suites: `test_persona.py`, `test_llm_guard.py` (quota /
+  busy / dead / overflow classification and cooldowns) and `test_orb_window.py`
+  (state → colour, stale file → offline), alongside the existing pairing, relay
+  and sync tests.
+- **Unlock questions** — `TriggeredQuestions.kt` + `UnlockReceiver.kt`: a fact-
+  based question on unlock, 4 h apart, twice a day, quiet hours, silent after two
+  ignored, notification only. `set_triggered_questions` turns it off by voice.
+- **Orb** — `sensei-agent orb`: frameless, always-on-top, drag to move, click to
+  open the HUD, colour from the state file, stale state reads as offline.
+- **Recipes** — `automation/`: allowlisted steps from `assets/recipes.json`
+  replayed by an accessibility service, with a confirmation gate on destructive
+  recipes. Tools: `list_recipes`, `run_recipe`.
+- **Docs** — `docs/ARCHITECTURE.md` (Mermaid: components, turn sequence,
+  ladders, relay, sync, recipes) and `docs/DEMO_SCRIPT.md` (shot-by-shot).
 
 ### Laptop (Python, ~14.5k lines)
 
@@ -60,12 +83,12 @@ features.
   single use); the phone redeems it for the token instead of you copying a
   32-character secret across machines.
 
-### Phone (Kotlin, ~7k lines, 0.29.0)
+### Phone (Kotlin, ~8k lines, 0.30.0)
 
 - **Own brain** — Groq → Gemini → OpenRouter in that order, multi-key per
   field, 3-minute cooldown on a spent key, 512-token answers, size-capped
   history. OpenRouter discovers free tool-capable models at runtime.
-- **26 phone tools** — memory, notes, timers, alarms, reminders, calendar,
+- **29 phone tools** — memory, notes, timers, alarms, reminders, calendar,
   volume, media, flashlight, app launch, contacts/dial, settings, weather, web
   search, directions, device status, morning briefing.
 - **Every laptop tool** — the laptop's catalogue arrives on `/phone/tools` and
@@ -95,17 +118,13 @@ Ordered by what's worth doing next, not by what's easiest.
 
 | # | Item | Why it matters | Size | Who |
 |---|---|---|---|---|
-| 1 | **Install 0.29.0 and confirm typing + `pc_*` tools on the device** | Every Android fix so far is reasoned from source. One real pass converts "should work" into "works" | 5 min | you |
-| 2 | **Restart the laptop's `console`/`standby`** | A dashboard from a previous session is running old code and answers `/phone/tools` with 404, so the relay looks broken | 1 command | you |
-| 3 | **Train the "SENSEI" wake model** | The only missing piece of "she wakes when you say her name". `examples/record_wake_samples.py` prepares the samples; the training is a ~1 h openWakeWord Colab job | ~1 h | you |
-| 4 | **Grow the test suite** | Quota rotation, memory extraction and the Android brain have no regression net. `tests/` now covers pairing, the pair endpoint, relay refusals and the sync merge | days | me |
-| 5 | **Personality tuning** | She answers correctly but not *characteristically*. Time-of-day warmth, brevity rules per context, and remembering your phrasing are prompt work with tests behind it | days | me |
-| 6 | **In-app automation (see below)** | "Open the app and do the thing I said" — needs an accessibility-based macro runner, and needs a design that can't guess | 3–5 days | me |
-| 7 | **She speaks first — the rest of it** | The scheduled memory-based check-in is built (one a day, quiet hours, silent after two ignored). Still missing: questions triggered by unlock/arrival, and always-listening | 1–2 days | me |
-| 8 | **Always-on-top orb window** | The HUD is still a browser tab. A frameless always-on-top orb is the FRIDAY look | 1 day | me |
-| 9 | **Architecture diagram + demo video** | The "resume-ready" layer. README diagrams are ASCII today | 1 day | both |
-| 10 | **Semantic memory (vectors)** | Keyword recall misses paraphrases. Deliberately deferred on a 4 GB laptop | 1 day | me |
-| 11 | **ElevenLabs tier** | A key in `.env` was rejected by the server, so that tier is dead weight | 5 min | you |
+| 1 | **Install 0.30.0 and run the new features once** | Typing and `pc_*` are confirmed, but unlock questions, recipes and the accessibility grant have never run on hardware. One pass converts "should work" into "works" | 10 min | you |
+| 2 | **Restart the laptop's `console`/`standby`** | A dashboard from a previous session answers `/phone/tools` with 404, so the relay looks broken while the code is fine | 1 command | you |
+| 3 | **Grant accessibility (Settings → Accessibility → SENSEI)** | Without it `run_recipe` honestly refuses; with it, recipes are live | 1 min | you |
+| 4 | **Record the demo video** | The shot list is written (`docs/DEMO_SCRIPT.md`); the recording needs your screen, voice and phone | ~1 h | you |
+| 5 | **Android tests** | The Python suite now covers persona, quota classification, relay, sync, pairing and the orb. The Kotlin brain, recipes and receivers still have no regression net, and this laptop has no Android SDK | days | me |
+| 6 | **Semantic memory (vectors)** | Keyword recall misses paraphrases. Deliberately deferred on a 4 GB laptop | 1 day | me |
+| 7 | **ElevenLabs tier** | A key in `.env` was rejected by the server, so that tier is dead weight | 5 min | you |
 
 ---
 
@@ -168,6 +187,9 @@ hours aware, and silent if you ignore two in a row.
 - **Semantic/vector memory for now** — RAM on the 4 GB laptop; keyword recall is
   good enough at this scale.
 - **Autonomous screen-tapping** — see above.
+- **Wake-by-name ("Hey SENSEI")** — dropped 2026-11-18 by the user's own call.
+  The listener and sample recorder stay in the tree and degrade gracefully, but
+  Caps Lock is the trigger and the model will not be trained.
 
 ---
 
@@ -188,10 +210,13 @@ uv run sensei-agent pair-code
 
 # Tests (stdlib, no pytest needed)
 .venv/Scripts/python.exe -m unittest discover -s tests -v
+
+# The orb window (state-file driven, no server needed)
+uv run sensei-agent orb
 ```
 
 On the phone: the first transcript line prints the version (should read
-**v0.29.0**), the chip should turn `PC` after a sync, and the status line should
+**v0.30.0**), the chip should turn `PC` after a sync, and the status line should
 report the laptop's tool count.
 
 ---
@@ -231,6 +256,7 @@ report the laptop's tool count.
 
 | Version | What landed |
 |---|---|
+| 0.30.0 | Personality block, unlock questions, automation recipes, `docs/ARCHITECTURE.md` + demo shot list |
 | 0.20.0 | Bubble transcript |
 | 0.21.0 | Orb states (idle/listening/thinking/speaking) |
 | 0.22.0 | Edge-to-edge insets, keyboard lift, exact-alarm permission |

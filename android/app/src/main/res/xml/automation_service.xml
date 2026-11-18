@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The accessibility service behind recipes.
+
+  Only window changes are subscribed to (the runner is pull-based and reads the
+  tree on demand); no text content is collected or stored, and nothing leaves
+  the phone. The description below is what the user sees on the Android
+  accessibility settings screen, so it says plainly what this does.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/accessibility_description"
+    android:notificationTimeout="100" />

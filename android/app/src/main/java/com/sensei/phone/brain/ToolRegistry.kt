@@ -2,6 +2,8 @@ package com.sensei.phone.brain
 
 import android.content.Context
 import android.content.Intent
+import com.sensei.phone.automation.AutomationRunner
+import com.sensei.phone.automation.RecipeStore
 import com.sensei.phone.control.Agenda
 import com.sensei.phone.control.Briefing
 import com.sensei.phone.control.CheckIn
@@ -10,6 +12,7 @@ import com.sensei.phone.control.PhoneControls
 import com.sensei.phone.control.Scheduler
 import com.sensei.phone.control.Search
 import com.sensei.phone.control.SelfCheck
+import com.sensei.phone.control.TriggeredQuestions
 import com.sensei.phone.memory.MemoryStore
 import com.sensei.phone.sync.RelayClient
 import com.sensei.phone.sync.RelayException
@@ -127,6 +130,56 @@ class ToolRegistry(
         ) {
             LocalDateTime.now()
                 .format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy, h:mm a"))
+        },
+        Tool(
+            name = "list_recipes",
+            description = "List the automation recipes you can run on this phone. A recipe is a " +
+                "fixed set of taps inside one app — message someone, search YouTube — replayed " +
+                "exactly as recorded. Use when the user asks what you can automate, or before " +
+                "run_recipe when you don't know the exact name.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(),
+        ) {
+            RecipeStore.describe(context)
+        },
+        Tool(
+            name = "run_recipe",
+            description = "Run one named recipe: it opens the app and replays the recorded taps. " +
+                "Recipes that send a message, pay or delete need the user to agree first — only " +
+                "then pass confirm=\"yes\". Never pass confirm on your own initiative, and never " +
+                "promise it worked before the tool answers.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "name" to "Recipe name from list_recipes, e.g. message_mum.",
+                "message" to "Text that fills the recipe's blank, when it has one.",
+                "confirm" to "Type yes only after the user has agreed to the send/pay/delete.",
+                optional = setOf("message", "confirm"),
+            ),
+        ) { args ->
+            val recipe = RecipeStore.find(context, args.optString("name"))
+            if (recipe == null) {
+                "I don't have a recipe called that. " + RecipeStore.describe(context)
+            } else {
+                AutomationRunner.run(
+                    context = context,
+                    recipe = recipe,
+                    values = mapOf("message" to args.optString("message"), "query" to args.optString("message")),
+                    confirmed = args.optString("confirm").trim().equals("yes", true),
+                )
+            }
+        },
+        Tool(
+            name = "set_triggered_questions",
+            description = "Turn the unlock questions on or off. On, she asks one question built " +
+                "from something the user told her, at most twice a day, never during quiet hours. " +
+                "Use for \"stop asking me things when I unlock\" and its reverse.",
+            scope = ToolScope.BOTH,
+            parameters = objectSchema(
+                "state" to "on, off, or status.",
+                optional = setOf("state"),
+            ),
+        ) { args ->
+            TriggeredQuestions.set(context, args.optString("state"))
         },
         Tool(
             name = "open_app",
@@ -637,6 +690,8 @@ class ToolRegistry(
             "cancel_reminder",
             "save_note",
             "remember_fact",
+            "run_recipe",
+            "set_triggered_questions",
         )
 
         /** Apps people ask for by name whose package the launcher query may miss. */

@@ -92,6 +92,33 @@
             android:name=".control.CheckInReceiver"
             android:exported="false" />
 
+        <!-- The unlock trigger: she may already have a question waiting.
+             All the judgement (quiet hours, 4 h gap, two a day, a fact to ask
+             about) lives in TriggeredQuestions — this only hears the unlock. -->
+        <receiver
+            android:name=".control.UnlockReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.USER_PRESENT" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Deterministic recipe runner. Steps come from assets/recipes.json
+             and are never authored by the model; every send/pay/delete step
+             needs the user's spoken confirmation first. -->
+        <service
+            android:name=".automation.AutomationService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/automation_service" />
+        </service>
+
         <!-- Alarms don't survive a reboot or an app update; this puts the
              stored reminders back so a reminder set yesterday still rings. -->
         <receiver

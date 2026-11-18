@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "recipes": [
+    {
+      "name": "message_mum",
+      "title": "Message Mum on WhatsApp",
+      "app": "com.whatsapp",
+      "destructive": true,
+      "steps": [
+        { "type": "wait", "ms": 1500 },
+        { "type": "tap", "text": "Search" },
+        { "type": "type", "text": "Mum" },
+        { "type": "wait", "ms": 900 },
+        { "type": "tap", "text": "Mum" },
+        { "type": "tap", "text": "Message" },
+        { "type": "type", "text": "{{message}}" },
+        { "type": "send", "text": "Send" }
+      ]
+    },
+    {
+      "name": "youtube_search",
+      "title": "Search YouTube",
+      "app": "com.google.android.youtube",
+      "destructive": false,
+      "steps": [
+        { "type": "wait", "ms": 1500 },
+        { "type": "tap", "text": "Search" },
+        { "type": "type", "text": "{{query}}" },
+        { "type": "tap", "text": "Search" }
+      ]
+    },
+    {
+      "name": "instagram_search",
+      "title": "Search Instagram",
+      "app": "com.instagram.android",
+      "destructive": false,
+      "steps": [
+        { "type": "wait", "ms": 1500 },
+        { "type": "tap", "text": "Search" },
+        { "type": "type", "text": "{{query}}" }
+      ]
+    }
+  ]
+}

@@ -131,9 +131,10 @@ class PhoneBrain(
         }
         // Without a date in the prompt "is that today?" is a guess, and a model
         // guessing about dates reads out last year's schedule with confidence.
-        val now = LocalDateTime.now()
-            .format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, h:mm a"))
-        return BASE_PROMPT + "\n\nIt is now $now on the user's phone." + "\n\n" +
+        val stamp = LocalDateTime.now()
+        val now = stamp.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, h:mm a"))
+        return BASE_PROMPT + "\n\n" + Persona.block(stamp) +
+            "\n\nIt is now $now on the user's phone." + "\n\n" +
             reach + "\n\n" + memory
     }
 

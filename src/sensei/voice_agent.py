@@ -301,6 +301,20 @@ async def entrypoint(ctx: JobContext) -> None:
             "If unsure, ask a clarifying question. Stay in character. You are SENSEI."
         )
 
+        # ── Personality: same character, delivered for this hour ───────
+        # The base prompt fixes who she is; this block fixes how she is right
+        # now (brisk at 7 am, warmer at 8 pm, quiet at midnight) and carries
+        # the rules that stop a capable assistant sounding like a chatbot.
+        # `SENSEI_PERSONA=off` leaves the prompt exactly as it was.
+        try:
+            from sensei.persona import persona_block
+
+            personality = persona_block()
+            if personality:
+                instructions += "\n\n" + personality
+        except Exception:
+            logger.debug("Personality block unavailable", exc_info=True)
+
         # ── Memory: inject the context block + tool guidance ──────────
         try:
             from sensei import memory_store as _mem

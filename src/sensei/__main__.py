@@ -97,6 +97,14 @@ def run_agent() -> None:
         sys.argv = [sys.argv[0], *args[1:]]
         sys.exit(dashboard_main())
 
+    if args and args[0] == "orb":
+        from sensei.orb_window import main as orb_main
+
+        # The orb owns its own flags (--size/--x/--y/--hud), same strip as
+        # dashboard/standby: drop the command word, keep everything after it.
+        sys.argv = [sys.argv[0], *args[1:]]
+        sys.exit(orb_main())
+
     if args and args[0] == "hud-autostart":
         from sensei.autostart import main as autostart_main
 
@@ -187,6 +195,10 @@ def main() -> None:
         from sensei.voice_agent import serve as serve_main
 
         sys.exit(serve_main())
+    if sys.argv[1:2] == ["orb"]:
+        from sensei.orb_window import main as orb_main
+
+        sys.exit(orb_main(sys.argv[2:]))
 
     parser = argparse.ArgumentParser(prog="sensei", description="SENSEI — Personal AI Assistant")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -203,6 +215,7 @@ def main() -> None:
     _standby = sub.add_parser("standby", help="Run the background standby (wake word + Caps Lock + HUD)")
     _standby.add_argument("--idle-minutes", type=float, default=None, help="end a session after N silent minutes")
     _standby.add_argument("--no-hud", action="store_true", help="do not host the HUD (testing)")
+    sub.add_parser("orb", help="Always-on-top orb window (frameless, click to open the HUD)")
     _auto = sub.add_parser("hud-autostart", help="Enable/disable the standby Windows autostart")
     _auto.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
     sub.add_parser("pair-code", help="Print a one-time code to pair the phone")

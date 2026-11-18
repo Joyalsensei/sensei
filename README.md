@@ -18,7 +18,8 @@ tools when the laptop is awake.
 - **🗣️ Never silent TTS** — a 4-tier voice ladder (EdgeTTS → ElevenLabs → Kokoro → SAPI5) falls back automatically; optionally driven by a local neural voice, **jane**, via PocketTTS
 - **👂 Deaf-proof STT** — Groq Whisper rotates between whisper-large-v3 and whisper-large-v3-turbo when one hits its rate limit
 - **🎯 Interruption support** — speak while SENSEI is talking to cut in
-- **📱 A real phone app** — the phone has its own brain (three free providers), 26 native tools, and can run **every** laptop tool over the tailnet as `pc_*` when the laptop is reachable; memory syncs both ways. See [SENSEI on the phone](#-sensei-on-the-phone).
+- **🎭 A personality that reads the clock** — the same character delivered for the hour: brisk at 7 am, warmer at 8 pm, two sentences and goodnight at midnight. Match-the-user's-length and no-filler-openers rules live in `persona.py` (and its phone twin), so she sounds like someone rather than a support bot. `SENSEI_PERSONA=off` turns it back into a plain prompt.
+- **📱 A real phone app** — the phone has its own brain (three free providers), 29 native tools, and can run **every** laptop tool over the tailnet as `pc_*` when the laptop is reachable; memory syncs both ways. See [SENSEI on the phone](#-sensei-on-the-phone).
 - **🔌 Extensible MCP server** — add new tools easily via FastMCP (auto-starts in-process)
 - **💾 Model-agnostic floor** — any OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM) can sit at the end of the LLM chain, so a fully-offline turn still works when every cloud quota is gone
 - **🧽 Memory that writes itself** — a background worker extracts durable facts after each exchange, so recall no longer depends on the model remembering to call `store_memory()` mid-sentence
@@ -112,16 +113,18 @@ Once running, speak to SENSEI and it will respond with a time-aware greeting.
 
 ## 📱 SENSEI on the phone
 
-A native Android app (`android/`, current build **0.29.0**) that thinks and
+A native Android app (`android/`, current build **0.30.0**) that thinks and
 speaks on the phone, and borrows the laptop's tools when the laptop is there.
 
 | | |
 |---|---|
 | **Brain** | Groq → Gemini → OpenRouter, in that order. Every key field takes comma-separated keys, so free tiers stack; a spent key sits out three minutes instead of being retried every turn. OpenRouter discovers which models are free and tool-capable at runtime, so there is no model list to keep current. |
-| **Phone tools** | 26: memory, notes, timers, alarms, reminders, calendar, volume, media, flashlight, app launch, contacts/dial, settings, weather, web search, directions, device status, morning briefing. |
+| **Phone tools** | 29: memory, notes, timers, alarms, reminders, calendar, volume, media, flashlight, app launch, contacts/dial, settings, weather, web search, directions, device status, morning briefing, recipe listing/running, unlock-question toggle. |
 | **Laptop tools** | All 63, relayed as `pc_*`. Twelve common ones ride in every prompt; `pc_find_tools` finds the rest by what you want to do (this cut the per-turn prompt from 20.6 KB to 2.5 KB). |
 | **Memory** | One store, two machines. Phone writes push to the laptop's facts and the laptop's facts pull down, throttled to once a minute, with an outbox so nothing is lost while the laptop sleeps. |
 | **Speech** | Android STT/TTS by default; Gemini voices available with a Gemini key; any installed speech engine (Kokoro, Piper, sherpa-onnx) can be picked as the engine. |
+| **She asks first** | A daily check-in built from a fact you gave her, plus unlock questions: after a 4 h gap, twice a day at most, quiet 9 pm–8 am, silent after two ignored. Say "stop asking me things when I unlock" to turn it off. |
+| **Automation, not autonomy** | Named recipes in `assets/recipes.json` replay a fixed list of accessibility taps (open app → search → type → send). The model chooses *which* recipe and fills blanks; it cannot author one, and a send/pay/delete step needs your spoken yes first. |
 
 **To set it up:**
 
@@ -136,6 +139,8 @@ speaks on the phone, and borrows the laptop's tools when the laptop is there.
    type the six digits it prints — the code lasts five minutes and works once,
    so the token itself never crosses a phone keyboard. The chip turns `PC` and
    the status line reports how many laptop tools came back.
+5. Optional: **Settings → Accessibility → SENSEI** for recipes. Without it
+   everything else works and `run_recipe` says the grant is off.
 
 Full details, limits and the file map: [`android/README.md`](android/README.md).
 
@@ -174,7 +179,7 @@ Mic → LiveKit (WebRTC) → Silero VAD → Groq Whisper STT → LLM chain → T
 PHONE (over the tailnet, optional)
   Android STT → LLM chain (Groq → Gemini → OpenRouter) → Android/Gemini TTS
         │                    │
-        │                    └─ 26 phone tools, local SQLite memory + outbox
+        │                    └─ 29 phone tools, local SQLite memory + outbox
         └─ when the laptop answers /phone/health: /phone/tools catalogue →
            every laptop tool as pc_* , plus memory sync on /phone/sync
 ```
@@ -183,6 +188,10 @@ PHONE (over the tailnet, optional)
 - **LLM:** Gemini 6-model chain + Groq 3-model cross-provider fallback (`llm_guard.py`) — rotates on 429/404/504, parks exhausted models until their window resets
 - **TTS:** EdgeTTS → ElevenLabs → Kokoro → SAPI5 fallback ladder (`tts_fallback.py`); or local PocketTTS "jane" (`tts_engine.py`)
 - **Phone surface:** token-guarded endpoints on the dashboard — `/phone/health`, `/phone/tools`, `/phone/tool`, `/phone/turn`, `/phone/sync`
+
+Full diagrams (component map, one voice turn, fallback ladders, relay, memory
+sync, recipe flow) are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and the
+demo video's shot list is in [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md).
 
 All components run locally. Audio streams through LiveKit Cloud for WebRTC transport.
 
@@ -216,8 +225,11 @@ sensei/
 │   ├── phone_tools.py    # The laptop's tool catalogue as seen by the phone
 │   ├── pairing.py        # Six-digit pair code instead of pasting the token
 │   ├── room_token.py     # LiveKit join token for the phone
+│   ├── persona.py        # Time-aware personality (tone, brevity, phrasing)
+│   ├── orb_window.py     # Always-on-top frameless orb window
 │   └── tools/            # Tool modules (web, weather, finance, calendar, desktop, …)
 ├── android/              # The phone app (Kotlin, built in GitHub Actions)
+├── docs/                 # Architecture diagrams + demo shot list
 ├── pyproject.toml        # Project config & dependencies
 └── SENSEI_Master_Document.md  # Full architecture & roadmap
 ```
@@ -235,12 +247,12 @@ sensei/
 | **4 — Agentic Reasoning** | ✅ Complete (interruptions, tool chaining, proactive agent, quota guards, silent-reasoning scratchpad) |
 | **5 — Breadth** | 🚧 Partial — markets/GitHub/calendar breadth shipped (`tools/breadth.py`, `calendar_client.py`); personality tuning still to do |
 | **6 — Dashboard & Polish** | 🚧 In progress — HUD v1, standby + Caps Lock + wake-word listener, local traces all built; architecture diagram and demo video still to do |
-| **7 — Phone app** | ✅ Built — own brain on three free providers, 26 phone tools, full laptop relay, shared memory, reminders, voices (v0.29.0) |
+| **7 — Phone app** | ✅ Built — own brain on three free providers, 29 phone tools, full laptop relay, shared memory, reminders, voices, unlock questions, automation recipes (v0.30.0) |
 
-Open work, in order of value: a trained "SENSEI" wake-word model (the only
-missing piece of standby), deterministic in-app automation recipes, and test
-coverage for the relay and the sync merge (pairing and the tool catalogue are
-covered). `STATUS.md` is the live list.
+Open work, in order of value: on-device confirmation of the 0.30.0 features
+(unlock questions, recipes, orb), Android test coverage, and semantic memory when
+RAM allows. Wake-by-name was deliberately dropped (2026-11-18). `STATUS.md` is
+the live list.
 
 ---
 
@@ -276,10 +288,10 @@ uv run sensei-agent pair-code
 # Tests (stdlib unittest — no extra dependency)
 .venv/Scripts/python.exe -m unittest discover -s tests -v
 
-# To enable wake-by-name, train the custom "SENSEI" model (free, openWakeWord
-# Colab — https://github.com/dscripka/openWakeWord) and drop the .onnx file at
-# models/sensei.onnx (or point SENSEI_WAKE_MODEL at it). Until then, the
-# standby runs with Caps Lock only.
+# Wake-by-name was dropped on 2026-11-18 by choice: Caps Lock is the trigger.
+# The listener and examples/record_wake_samples.py stay in the tree, so training
+# a "SENSEI" model (openWakeWord Colab) and dropping it at models/sensei.onnx
+# still turns the feature back on.
 ```
 
 ---

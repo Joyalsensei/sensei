@@ -12,7 +12,7 @@ mic → Android STT → text → LLM chain (Groq → Gemini → OpenRouter) → 
 Only text goes to the network. Speech recognition and synthesis are Android's
 own, so no audio leaves the phone.
 
-Current build: **0.29.0** (`versionCode` 29, `app/build.gradle.kts`).
+Current build: **0.30.0** (`versionCode` 30, `app/build.gradle.kts`).
 
 ## What works
 
@@ -24,9 +24,10 @@ Current build: **0.29.0** (`versionCode` 29, `app/build.gradle.kts`).
   tool-capable right now, so no model list to maintain). Every field takes
   comma-separated keys: each free tier is per key, so two keys double the cap.
   A spent key sits out for three minutes instead of being retried every turn.
-- **26 phone tools** — memory, notes, timers, alarms, reminders, calendar
+- **29 phone tools** — memory, notes, timers, alarms, reminders, calendar
   (read + add), volume, media, flashlight, app launch, contacts/dial, settings,
-  weather, web search, directions, device status, morning briefing.
+  weather, web search, directions, device status, morning briefing, recipe
+  listing/running, unlock-question toggle.
 - **Every laptop tool.** While the laptop answers, the phone offers the whole
   laptop catalogue with a `pc_` prefix (the prefix matters: the phone's
   `search_web` searches from the phone, the laptop's opens a desktop browser).
@@ -42,6 +43,16 @@ Current build: **0.29.0** (`versionCode` 29, `app/build.gradle.kts`).
   you gave her ("you said you'd finish the report — how's that going?"), inside
   quiet hours 9 pm–8 am, and goes silent for the day after two unanswered in a
   row. Set it by voice: "ask me how the report's going every evening at seven".
+- **Unlock questions.** Pick the phone up and she may already have something
+  waiting — a notification, not speech, built from a real fact. Four hours
+  between questions, two a day at most, quiet hours shared with the check-in,
+  and it stops after two ignored. "Stop asking me things when I unlock" ends it.
+- **Automation recipes.** A named, recorded list of taps in one app (message
+  Mum, search YouTube) replayed through an accessibility service. The model can
+  choose a recipe and fill its blanks but cannot write one; a send/pay/delete
+  step refuses to run until you say yes. Needs Settings → Accessibility →
+  SENSEI. A changed screen breaks a recipe — she names the step she couldn't
+  find instead of tapping something nearby.
 - **Voice choice.** Pick one of Gemini's voices (needs a Gemini key and data)
   or any voice on the phone, including one from another installed speech
   engine (Voice → "Speech engine…").
@@ -88,6 +99,10 @@ failing task and `e:` lines are the whole error report.
 
 ## Limits worth knowing
 
+- **Recipes need the accessibility grant** (Settings → Accessibility → SENSEI).
+  Without it, everything else works and `run_recipe` says the grant is off.
+  Recipes are brittle by design: a renamed button aborts the run and reports
+  the step, and nothing is ever tapped by coordinate or by guess.
 - **Speech recognition needs the network** (Google's speech service). Typing and
   the phone's own tools work offline; thinking needs a network and a key.
 - **Free tiers are per key, per model.** When every provider is spent she says
