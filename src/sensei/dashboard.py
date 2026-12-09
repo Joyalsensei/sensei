@@ -50,7 +50,11 @@ deps of fastmcp). The HUD views read the memory DB through its own module, and
 only three things may write: ``/phone/sync`` (facts merged from the phone) and
 the two memory-review routes (edit / forget one fact), which accept a local
 request only — or one carrying ``SENSEI_PHONE_TOKEN`` when the dashboard is
-bound to the tailnet. Run with ``--port`` to change the port
+bound to the tailnet. For the same reason every route that shows or steers
+SENSEI (``/api/state``, ``/api/memory``, ``/api/traces``, ``/api/pipeline``,
+``/api/command`` and ``/ws``) answers this machine only, or a client carrying
+that token: a dashboard bound to 0.0.0.0 is not "only on my machine" anymore.
+Run with ``--port`` to change the port
 (default 8090 — 8000 belongs to the FastMCP server) and ``--host`` to bind
 elsewhere. The bind address defaults to 127.0.0.1 (local only) unless
 ``SENSEI_PHONE_TOKEN`` is set — then the phone is expected to connect over the
@@ -63,6 +67,7 @@ import argparse
 import asyncio
 import logging
 import os
+import secrets
 import socket
 import sqlite3
 import sys
@@ -361,8 +366,60 @@ def _agenda(limit: int = 6) -> list[dict[str, Any]]:
     return items[:limit]
 
 
-@app.get("/api/state")
-def api_state() -> dict[str, Any]:
+# ── Who may call what ────────────────────────────────────────────────────────
+# Setting SENSEI_PHONE_TOKEN binds the dashboard to 0.0.0.0 — that is how the
+# phone reaches it — and "it is only on my machine" stops being true at that
+# moment. So every route that shows or steers SENSEI is loopback-only, or must
+# carry the same shared token /phone/* already uses. The page itself is served
+# to this machine, so the normal HUD never notices the rule.
+#
+# The WebSocket also accepts the token as ``?token=…``, because a browser cannot
+# set headers on a handshake. That is for scripts and the phone; the served page
+# does not inject it.
+
+_HUD_TOKEN_HEADER = "x-sensei-token"
+
+
+def _is_loopback(host: str) -> bool:
+    """Hosts that mean "the machine running SENSEI"."""
+    return host in ("127.0.0.1", "::1", "localhost")
+
+
+def _token_matches(received: str) -> bool:
+    """Constant-time check against the configured phone token.
+
+    An unset token matches nothing — the surface closes instead of opening —
+    and ``compare_digest`` means a wrong token leaks neither its length nor a
+    shared prefix to whoever is timing the answer.
+    """
+    expected = _phone_token()
+    if not expected:
+        return False
+    return secrets.compare_digest(received.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _hud_allowed(host: str, carried: str) -> bool:
+    """One rule for the HUD: this machine, or the phone's token."""
+    return _is_loopback(host) or _token_matches(carried)
+
+
+def _require_hud(request: Request) -> None:
+    """Refuse a HUD read/control request from anywhere but this machine."""
+    host = (request.client.host if request.client else "") or ""
+    carried = request.headers.get(_HUD_TOKEN_HEADER, "").strip()
+    if _hud_allowed(host, carried):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            "The HUD answers only the machine running SENSEI, "
+            "or a client carrying the phone token."
+        ),
+    )
+
+
+def _state_snapshot() -> dict[str, Any]:
+    """Everything the HUD shows, in one dict (shared by HTTP and the socket)."""
     return {
         "agent_state": _agent_state(),
         "system": _system_stats(),
@@ -376,27 +433,21 @@ def api_state() -> dict[str, Any]:
     }
 
 
+@app.get("/api/state")
+def api_state(request: Request) -> dict[str, Any]:
+    _require_hud(request)
+    return _state_snapshot()
+
+
 # ── Memory review ────────────────────────────────────────────────────────────
-# The HUD can show what SENSEI remembers and correct it. Writes are limited to
-# this machine, or to the phone's token when the dashboard is on the tailnet —
-# "edit my memories" must never be a route a random tailnet peer can call.
+# The HUD can show what SENSEI remembers and correct it. "Edit my memories"
+# must never be a route a random tailnet peer can call, so writes take exactly
+# the same loopback-or-token rule as the reads above.
 
 
 def _require_memory_writer(request: Request) -> None:
-    host = (request.client.host if request.client else "") or ""
-    if host in ("127.0.0.1", "::1", "localhost"):
-        return
-    expected = _phone_token()
-    received = request.headers.get("x-sensei-token", "").strip()
-    if expected and received == expected:
-        return
-    raise HTTPException(
-        status_code=403,
-        detail=(
-            "Memory edits are allowed from the machine running SENSEI, "
-            "or with the phone token."
-        ),
-    )
+    """Local, or carrying the phone token — see ``_require_hud``."""
+    _require_hud(request)
 
 
 async def _json_object(request: Request) -> dict[str, Any]:
@@ -408,8 +459,9 @@ async def _json_object(request: Request) -> dict[str, Any]:
 
 
 @app.get("/api/memory")
-def api_memory() -> dict[str, Any]:
+def api_memory(request: Request) -> dict[str, Any]:
     """Everything SENSEI remembers, newest first — the review panel's source."""
+    _require_hud(request)
     facts = _facts()
     return {"facts": facts, "count": len(facts)}
 
@@ -459,13 +511,14 @@ async def api_memory_forget(fact_id: int, request: Request) -> dict[str, Any]:
 
 
 @app.get("/api/pipeline")
-def api_pipeline(limit: int = 40) -> dict[str, Any]:
+def api_pipeline(request: Request, limit: int = 40) -> dict[str, Any]:
     """Per-turn voice pipeline latency — the trend strip under the stages.
 
     Reads the same local trace store the agent writes (``pipeline`` table); a
     missing DB (fresh machine, tracing off) returns an empty trend rather than
     a 500, and never creates the database from the dashboard side.
     """
+    _require_hud(request)
     empty = {"turns": [], "averages": {}, "count": 0}
     try:
         from sensei import traces
@@ -478,13 +531,14 @@ def api_pipeline(limit: int = 40) -> dict[str, Any]:
 
 
 @app.get("/api/traces")
-def api_traces(limit: int = 20, days: int = 7) -> dict[str, Any]:
+def api_traces(request: Request, limit: int = 20, days: int = 7) -> dict[str, Any]:
     """Local turn log — how the last few days actually went.
 
     Latency percentiles, per-turn model, and per-tool call/failure counts.
     Read-only and local; the trace store is optional, so a missing/broken DB
     returns empty structures rather than a 500.
     """
+    _require_hud(request)
     try:
         from sensei import traces
 
@@ -504,6 +558,7 @@ async def api_command(request: Request) -> dict[str, Any]:
     isn't running (standalone dashboard) the handler is absent and this
     returns ``{"ok": False, "error": ...}`` — the page disables its buttons.
     """
+    _require_hud(request)
     try:
         body = await request.json()
     except Exception:
@@ -560,16 +615,15 @@ def _require_phone(request: Request) -> None:
             status_code=503,
             detail=f"Phone sync is off: set {_PHONE_TOKEN_ENV} in .env on the PC.",
         )
-    received = request.headers.get("x-sensei-token", "").strip()
-    if received != expected:
-        # Lengths, never the values. The phone shows this sentence, so a paste
-        # that appended to the old token (35 chars) is distinguishable from a
-        # token this dashboard doesn't have (32 chars, wrong key).
+    if not _token_matches(request.headers.get(_HUD_TOKEN_HEADER, "").strip()):
+        # No lengths, no "the first characters match": the old sentence was a
+        # useful debug hint once, and a free oracle for everyone else. The
+        # phone can pair with a one-time code instead of re-pasting a token.
         raise HTTPException(
             status_code=401,
             detail=(
-                f"Bad token — the phone sent {len(received)} characters, "
-                f"the laptop's has {len(expected)}."
+                "Bad token — copy SENSEI_PHONE_TOKEN again from the laptop's "
+                ".env, or pair with a one-time code (`sensei-agent pair-code`)."
             ),
         )
 
@@ -778,6 +832,15 @@ _WS_AGENDA_INTERVAL_S = 5.0
 
 @app.websocket("/ws")
 async def ws_endpoint(websocket: WebSocket) -> None:
+    # Refuse before accepting, so a peer that is not this machine never gets a
+    # snapshot of the conversation, the facts or the agenda.
+    host = (websocket.client.host if websocket.client else "") or ""
+    carried = websocket.headers.get(_HUD_TOKEN_HEADER, "").strip()
+    if not carried:
+        carried = str(websocket.query_params.get("token", "")).strip()
+    if not _hud_allowed(host, carried):
+        await websocket.close(code=1008)  # policy violation, before any data
+        return
     await websocket.accept()
     loop = asyncio.get_running_loop()
     q: asyncio.Queue[dict] = asyncio.Queue()
@@ -794,7 +857,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     try:
         logger.info("HUD WebSocket client connected")
         # Initial snapshot so the page doesn't need a separate fetch.
-        await websocket.send_json({"type": "snapshot", "data": api_state()})
+        await websocket.send_json({"type": "snapshot", "data": _state_snapshot()})
 
         async def _pump() -> None:
             # Push HUD events as they arrive; every 2 s of silence push a

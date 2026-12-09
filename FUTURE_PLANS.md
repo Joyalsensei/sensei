@@ -62,12 +62,15 @@ measurement hole, so the order above changes. Three tracks, in this order.
 
 **A — close the holes (this week, all provable here)**
 
-1. **Auth on the HUD.** Setting `SENSEI_PHONE_TOKEN` binds the dashboard to `0.0.0.0`, and
-   `/api/command`, `/api/state`, `/api/memory` and `/ws` do not check it — the phone surface is
-   guarded, the HUD is the side door. One helper: loopback or token. Plus `compare_digest`.
-2. **Python CI.** A `tests.yml` running the 145 tests (4.8 s) and `compileall`; today the only
-   workflow is the APK build, so a Python regression merges green.
+1. ~~**Auth on the HUD.**~~ **Done 2026-12-09.** Setting `SENSEI_PHONE_TOKEN` binds the dashboard to
+   `0.0.0.0`, so every route that shows or steers SENSEI now takes one rule — loopback, or the
+   token — with `secrets.compare_digest` and no length hint in the error: `/api/state`,
+   `/api/memory`, `/api/traces`, `/api/pipeline`, `/api/command` and the `/ws` handshake
+   (`tests/test_hud_auth.py`).
+2. ~~**Python CI.**~~ **Done 2026-12-09.** `.github/workflows/tests.yml` runs `uv sync --frozen`,
+   `compileall` and the 159 tests on `windows-latest` for any `src/` or `tests/` change.
 3. **Atomic pairing redemption**, and a doccheck test so tool counts and versions stop drifting.
+   Still open — the last of Track A.
 
 **B — prove without the phone**
 

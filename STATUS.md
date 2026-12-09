@@ -20,7 +20,7 @@ Where this file and the code disagree, the code wins.
 | Phone app 0.32.0 | Built, installable | **Medium** — I have never seen it run |
 | Phone ↔ laptop relay + memory sync | Implemented, laptop side verified | Low until you sync once |
 | Personality (time-of-day tone, brevity, phrasing) | Built, tested | Medium |
-| Python tests (`tests/`, stdlib unittest) | Persona, quota classification, memory extraction, scheduler/cron, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping | Medium — 10 files, 122 cases |
+| Python tests (`tests/`, stdlib unittest) | Persona, quota classification, memory extraction, scheduler/cron, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping, memory review, HUD route auth | Medium — 13 files, 159 cases, run in CI |
 | Daily check-in + unlock questions (incl. after-meeting) | Built, not yet run on a device | Low |
 | Automation recipes | 8 recipes (WhatsApp ×2, Telegram, YouTube, Spotify, Netflix, Instagram, Maps), **never run on hardware** | Low until you grant accessibility |
 | Android unit tests | Recipe parser, safety gate, trigger caps, question choice, fast-lane commands (58 JVM cases) | Medium — CI runs them; the four new 0.32.0 cases have not run on this machine |
@@ -36,6 +36,23 @@ the Android side still has no test suite.
 
 ### 2026-12-09 — forgetting one fact, and a plan that doesn't wait for the phone
 
+- **The HUD is no longer a side door** — `SENSEI_PHONE_TOKEN` binds the dashboard
+  to `0.0.0.0` (the phone needs it), and until today every non-`/phone` route
+  answered anyone who could reach the port: the conversation, the facts, the
+  agenda, and `/api/command` to speak as SENSEI or end the session. They all
+  take one rule now — loopback, or the phone token — checked *before* a command
+  is dispatched, and `/ws` refuses the handshake (code 1008) before it sends a
+  snapshot. The served page is loopback, so the normal HUD is unchanged. Token
+  comparison is `secrets.compare_digest`, and the "the phone sent 35
+  characters" message is gone because it was a free oracle for anyone probing
+  the port. 14 tests in `tests/test_hud_auth.py` cover every route both ways, a
+  refused command that never reaches the handler, and the socket.
+- **The Python suite is a gate** — `.github/workflows/tests.yml` runs
+  `uv sync --frozen`, `compileall` and the 159 tests on every push that touches
+  `src/` or `tests/`. It runs on `windows-latest` on purpose: several tool
+  modules import `pycaw` / `pygetwindow` / `pyautogui` at load time, so a Linux
+  runner would fail the >40-tool catalogue test for a reason unrelated to the
+  change.
 - **`forget_memory`** — the other half of memory correctness. Storing already
   deduped and let corrections win, but a single wrong fact could only be
   removed by wiping everything. Matching is loose (exact wording wins, then a
@@ -157,9 +174,9 @@ the Android side still has no test suite.
 
 Ordered by what's worth doing next, not by what's easiest.
 
-**The 2026-12-09 audit outranks this table in two places**: the HUD's control and state routes are
-unauthenticated once the dashboard binds to the tailnet, and the 145 Python tests never run in CI.
-Both are Track A in [`docs/AUDIT_2026-12-09.md`](docs/AUDIT_2026-12-09.md).
+**Track A of the 2026-12-09 audit is two-thirds closed**: the HUD's read and control routes now
+require loopback or the phone token, and the Python suite runs in CI. What is left of Track A is
+atomic pairing redemption plus a doccheck test — [`docs/AUDIT_2026-12-09.md`](docs/AUDIT_2026-12-09.md).
 
 | # | Item | Why it matters | Size | Who |
 |---|---|---|---|---|
@@ -285,12 +302,11 @@ report the laptop's tool count.
    where a bug loses data quietly instead of erroring.
 5. **Old dashboard processes.** `console`/`standby` must be restarted after a pull,
    or the phone talks to last week's endpoints.
-6. **The HUD is open on the tailnet** whenever `SENSEI_PHONE_TOKEN` is set, because that binds the
-dashboard to `0.0.0.0`. `/api/command`, `/api/state`, `/api/memory` and `/ws` do not check the
-token, unlike `/phone/*` — so a peer can read the conversation and facts, and speak as SENSEI.
-Found by the 2026-12-09 audit (F1); **not yet fixed**, and the fix is ~half a day.
-7. **Python tests don't run in CI.** 145 tests take 4.8 s and only the APK workflow exists, so a
-breaking Python change merges green (audit F5).
+6. **The HUD answers this machine only.** With `SENSEI_PHONE_TOKEN` set the dashboard still binds
+`0.0.0.0` (the phone needs it), but every read, control and socket route now requires loopback or
+the token (fixed 2026-12-09, audit F1). Opening the control room *from another device's browser*
+therefore shows an empty page, because the page does not attach the token — by design: it is the
+control room for the machine running SENSEI, not a second client.
 
 ---
 

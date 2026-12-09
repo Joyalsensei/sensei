@@ -187,7 +187,7 @@ PHONE (over the tailnet, optional)
 - **STT:** Groq Whisper with model rotation (`stt_guard.py`) — rotates on 429
 - **LLM:** Gemini 6-model chain + Groq 3-model cross-provider fallback (`llm_guard.py`) — rotates on 429/404/504, parks exhausted models until their window resets
 - **TTS:** EdgeTTS → ElevenLabs → Kokoro → SAPI5 fallback ladder (`tts_fallback.py`); or local PocketTTS "jane" (`tts_engine.py`)
-- **Phone surface:** token-guarded endpoints on the dashboard — `/phone/health`, `/phone/tools`, `/phone/tool`, `/phone/turn`, `/phone/sync`
+- **Phone surface:** token-guarded endpoints on the dashboard — `/phone/health`, `/phone/tools`, `/phone/tool`, `/phone/turn`, `/phone/sync`; the HUD's own read and control routes (`/api/state`, `/api/memory`, `/api/command`, `/ws`) answer loopback or that same token
 
 Full diagrams (component map, one voice turn, fallback ladders, relay, memory
 sync, recipe flow) are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and the
