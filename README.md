@@ -191,7 +191,9 @@ PHONE (over the tailnet, optional)
 
 Full diagrams (component map, one voice turn, fallback ladders, relay, memory
 sync, recipe flow) are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and the
-demo video's shot list is in [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md).
+demo video's shot list is in [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md). The 2026-12-09 code and
+product audit — findings with evidence, and the plan that follows — is
+[`docs/AUDIT_2026-12-09.md`](docs/AUDIT_2026-12-09.md).
 
 All components run locally. Audio streams through LiveKit Cloud for WebRTC transport.
 

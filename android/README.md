@@ -6,7 +6,7 @@ the laptop is reachable it also drives every laptop tool.
 ```
 mic → Android STT → text → LLM chain (Groq → Gemini → OpenRouter) → text → speech → speaker
                                     ↕                ↕
-                       phone tools (26)        pc_ tools (all 64, relayed)
+                       phone tools (30)        pc_ tools (all 64, relayed)
 ```
 
 Only text goes to the network. Speech recognition and synthesis are Android's

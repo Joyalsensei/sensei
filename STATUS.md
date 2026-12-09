@@ -157,6 +157,10 @@ the Android side still has no test suite.
 
 Ordered by what's worth doing next, not by what's easiest.
 
+**The 2026-12-09 audit outranks this table in two places**: the HUD's control and state routes are
+unauthenticated once the dashboard binds to the tailnet, and the 145 Python tests never run in CI.
+Both are Track A in [`docs/AUDIT_2026-12-09.md`](docs/AUDIT_2026-12-09.md).
+
 | # | Item | Why it matters | Size | Who |
 |---|---|---|---|---|
 | 1 | **Install 0.32.0 and run the new features once** | Typing and `pc_*` are confirmed, but unlock questions, recipes and the accessibility grant have never run on hardware. One pass converts "should work" into "works". **Blocked 2026-12-09 — no install path right now**, so it is parked, not gating: pure logic gets tested, and laptop-side features come first | 10 min | you |
@@ -281,6 +285,12 @@ report the laptop's tool count.
    where a bug loses data quietly instead of erroring.
 5. **Old dashboard processes.** `console`/`standby` must be restarted after a pull,
    or the phone talks to last week's endpoints.
+6. **The HUD is open on the tailnet** whenever `SENSEI_PHONE_TOKEN` is set, because that binds the
+dashboard to `0.0.0.0`. `/api/command`, `/api/state`, `/api/memory` and `/ws` do not check the
+token, unlike `/phone/*` — so a peer can read the conversation and facts, and speak as SENSEI.
+Found by the 2026-12-09 audit (F1); **not yet fixed**, and the fix is ~half a day.
+7. **Python tests don't run in CI.** 145 tests take 4.8 s and only the APK workflow exists, so a
+breaking Python change merges green (audit F5).
 
 ---
 
@@ -293,6 +303,7 @@ report the laptop's tool count.
 | `SENSEI_Master_Document.md` | Architecture, tech stack, phases, key files |
 | `android/README.md` | The phone app: setup, tools, limits, file map |
 | `FUTURE_PLANS.md` | Dated strategy save points (2026-08-14, and 2026-12-09 which is the current plan) |
+| `docs/AUDIT_2026-12-09.md` | The code and product audit: findings with evidence, and the three-track plan |
 | `SESSION_NOTES.md` | Running engineering log |
 | `FRIDAY_STEPS_1_2_DESIGN.md` | Standby + wake-word design |
 

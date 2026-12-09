@@ -55,6 +55,42 @@ Order within the month: 5 first (it finishes a story already half-built), then 6
 (it is the one nobody else's assistant does), then 7–9 in whatever order the
 weekly use makes most annoying.
 
+### Revised after the code audit (2026-12-09)
+
+The audit (`docs/AUDIT_2026-12-09.md`) found one security hole, one process hole and one
+measurement hole, so the order above changes. Three tracks, in this order.
+
+**A — close the holes (this week, all provable here)**
+
+1. **Auth on the HUD.** Setting `SENSEI_PHONE_TOKEN` binds the dashboard to `0.0.0.0`, and
+   `/api/command`, `/api/state`, `/api/memory` and `/ws` do not check it — the phone surface is
+   guarded, the HUD is the side door. One helper: loopback or token. Plus `compare_digest`.
+2. **Python CI.** A `tests.yml` running the 145 tests (4.8 s) and `compileall`; today the only
+   workflow is the APK build, so a Python regression merges green.
+3. **Atomic pairing redemption**, and a doccheck test so tool counts and versions stop drifting.
+
+**B — prove without the phone**
+
+4. **A phone simulator**: a Python harness playing the phone over HTTP — pair → sync push/pull →
+   fetch tools → relay a call → report a turn — asserting the bytes the Kotlin client relies on.
+   This pins the contract without an APK and is the honest substitute for the device pass.
+5. **`LlmChain` tests with an injected clock**: slow-provider demotion, the 10 s budget, stall vs
+   quota cooldown, "never restart an answer mid-sentence".
+6. **A web client at `/phone`**: one mobile page, Web Speech API → the laptop's brain →
+   `speechSynthesis`, no APK, no store. Usable today on any phone browser and sharing the same
+   memory. Not a replacement for the native app (no recipes, no background alarms) — a way to have
+   an assistant while the app waits for a device.
+
+**C — the bets worth adding**
+
+7. **Watch anything** — URL, RSS feed, GitHub repo, file or a command's output — with a spoken
+   nudge. The proactive half of the character, and it needs no device.
+8. **A daily plan**, not a briefing: calendar + reminders + travel time, conflicts flagged, and a
+   proposed order for the day. The first feature that is judgement rather than recall.
+9. **Routing evals** — ~100 utterances → expected tool(s), run with mocked tools — so a prompt
+   change is evidence (accuracy, latency, prompt bytes), then spend F8's 21 KB with numbers attached.
+10. **Handoff** between machines, and **secret redaction** before memory and traces.
+
 ### Later — bigger bets
 
 - **Recipe learning from demonstration** — record a tap sequence through the
