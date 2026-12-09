@@ -136,7 +136,7 @@ Ordered by what's worth doing next, not by what's easiest.
 | 2 | **Restart the laptop's `console`/`standby`** | A dashboard from a previous session answers `/phone/tools` with 404, so the relay looks broken while the code is fine | 1 command | you |
 | 3 | **Grant accessibility (Settings → Accessibility → SENSEI)** | Without it `run_recipe` honestly refuses; with it, recipes are live | 1 min | you |
 | 4 | **Record the demo video** | The shot list is written (`docs/DEMO_SCRIPT.md`); the recording needs your screen, voice and phone | ~1 h | you |
-| 5 | **Android tests, the rest** | 54 plain-JVM tests now cover the parser, the automation safety gate, the trigger caps, the question choice and the fast-lane commands, and run in CI. The brain, receivers, UI and accessibility runner still have none, and none of it can be exercised without a device | days | me |
+| 5 | **Android tests, the rest** | 58 plain-JVM tests cover the recipe parser, the automation safety gate, the trigger caps, the question choice and the fast-lane parser, and run in CI. The turn logic added in 0.32.0 (`LlmChain` ordering, budgets, stall classification) is the most consequential untested code in the app; the receivers, UI and accessibility runner still have none either | days | me |
 | 6 | **Semantic memory (vectors)** | Keyword recall misses paraphrases. Deliberately deferred on a 4 GB laptop | 1 day | me |
 | 7 | **ElevenLabs tier** | A key in `.env` was rejected by the server, so that tier is dead weight | 5 min | you |
 
@@ -247,8 +247,11 @@ report the laptop's tool count.
    OpenRouter key is the permanent fix.
 3. **The laptop is a single point of failure** for `pc_*` tools and sync. Asleep,
    the phone degrades honestly but loses most of its capability.
-4. **No tests on the relay or the sync merge** — the two places where a bug
-   silently loses data rather than erroring.
+4. **The relay and sync are tested against fakes, not a phone** —
+   `tests/test_phone_relay_endpoint.py` covers the refusals and
+   `tests/test_phone_sync.py` the merge, but nothing has run them against a real
+   device's clock, retries or half-finished outbox. These are the two places
+   where a bug loses data quietly instead of erroring.
 5. **Old dashboard processes.** `console`/`standby` must be restarted after a pull,
    or the phone talks to last week's endpoints.
 
@@ -262,7 +265,7 @@ report the laptop's tool count.
 | `STATUS.md` (this file) | What's done, what's next, open design questions |
 | `SENSEI_Master_Document.md` | Architecture, tech stack, phases, key files |
 | `android/README.md` | The phone app: setup, tools, limits, file map |
-| `FUTURE_PLANS.md` | Dated strategy save point (2026-08-14) |
+| `FUTURE_PLANS.md` | Dated strategy save points (2026-08-14, and 2026-12-09 which is the current plan) |
 | `SESSION_NOTES.md` | Running engineering log |
 | `FRIDAY_STEPS_1_2_DESIGN.md` | Standby + wake-word design |
 

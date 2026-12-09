@@ -1,8 +1,70 @@
 # SENSEI — Future Plans & Critical Breakage Analysis
 
-> Save point: August 14, 2026. Written after FRIDAY Steps 1+2 shipped (standby + wake
-> word + Caps Lock) and the HUD upgrade round. This document is the thinking; the code
-> is the source of truth.
+> Save points: **August 14, 2026** (sections 1–5, the strategy) and
+> **December 9, 2026** (section 0, the plan that applies now — it supersedes the
+> August ordering). This document is the thinking; the code is the source of truth.
+
+---
+
+## 0. Save point — December 9, 2026 (this is the current plan)
+
+Written after the **0.32.0 "snappier turns"** round landed: a local fast lane on
+phone (timers, alarms, reminders, app launches, volume, torch, playback, clock,
+battery, calendar), fastest-provider routing by first-word latency, a 10 s turn
+budget (15 s for a written briefing), on-device recognition, a cached Gemini
+voice, and a lazily-offered phone tool list.
+
+### What that round changed about the plan
+
+Latency stopped being a feature to add and became a budget to defend. What is
+still missing is *proof*: none of 0.32.0 has run on the device, and the new
+decision logic (`LlmChain` ordering, budgets, stall classification, the
+offered-tools filter) has no tests — unlike the parser sitting next to it, which
+has 15.
+
+### Next — this week: proof, then measurement
+
+| # | Item | Why it matters | Size | Who |
+|---|---|---|---|---|
+| 1 | **Install 0.32.0 and run the fast lane once** — timer, alarm, reminder, "open YouTube", volume, torch, "what time is it", battery, "what's on today"; then toggle on-device recognition, and try a reply in airplane mode | 15 JVM cases say the *parse* is right; only the device can say the *actions* are. One pass converts the whole round from "should work" to "works" | 15 min | you |
+| 2 | **Tests for the new turn logic** — inject a clock into `LlmChain` and cover: a slow provider is demoted, the last winner keeps ties, a stall cools 45 s while a spent key cools 3 min, the budget stops the walk, a mid-answer stall returns the part already spoken, and `Stalled` never walks the rest of a broken provider's models | It is the only untested code that decides *what the user hears*, and each rule fails silently rather than loudly | ~half a day | me |
+| 3 | **Phone turns in the HUD's traces** — `/phone/turn` already reaches the laptop; store it with `traces.record_remote_turn` and show a phone lane (heard → first word → done) beside laptop turns | The next latency step needs numbers from the real phone. The repo's rule is no speedup claim without a measurement | ~half a day | me |
+| 4 | **Recipe pass on hardware** — WhatsApp to a contact, Maps directions, Spotify; fix whatever the screens broke | Eight recipes exist and not one has been tapped through | ~1 h | you |
+
+### Then — the next month: visible capability, still cheap
+
+| # | Item | Why it matters | Size | Who |
+|---|---|---|---|---|
+| 5 | **She asks when you get home** — a geofenced trigger feeding the existing `TriggeredQuestions` caps (4 h gap, twice a day, quiet hours, silent after two ignored) | The last open item in the "she initiates" story, and the caps and dedupe already exist: this is one receiver plus a location permission | 1 day | me |
+| 6 | **Handoff** — "pick this up on the laptop": the phone posts the last few turns and the pending intent, the laptop continues aloud | The thing that makes two machines feel like *one* assistant instead of two assistants sharing a memory. Builds on `/phone/turn` and the relay | 2 days | me |
+| 7 | **Memory v2, still no vectors** — merge near-duplicate facts, let the HUD show "what I know about you" with edit and forget, and settle the both-machines-wrote case by trust level then recency | Recall is decent; *correctness* is the weak spot, and the reviewer of a fact should be the user, not the extractor | 2 days | me |
+| 8 | **One briefing on both machines** — "brief me" composes calendar, weather, reminders and headlines; the phone now runs tool calls concurrently, so the reads overlap | There are two briefings today (phone `morning_briefing`, laptop tools). One answer is the whole point of a single assistant | 1 day | me |
+| 9 | **Reminders that follow you** — a reminder set on the phone appears in the laptop HUD and vice versa | "Which device did I set it on" is the most common way the two-machine story breaks | 1 day | me |
+
+Order within the month: 5 first (it finishes a story already half-built), then 6
+(it is the one nobody else's assistant does), then 7–9 in whatever order the
+weekly use makes most annoying.
+
+### Later — bigger bets
+
+- **Recipe learning from demonstration** — record a tap sequence through the
+  accessibility service, turn it into a template with the variable parts marked,
+  and keep the confirmation gate on anything destructive. The honest path from
+  eight recipes to the thousands people want without letting the model
+  improvise a tap.
+- **A lighter local voice on the phone** (Piper-class, ~50 MB) so a phone reply
+  can be spoken offline instead of falling back to the network voice.
+- The August "Medium" and "Far" lists below stand unchanged: a local STT/LLM
+  tier on a better laptop, semantic memory when RAM allows it, the puck, smart
+  home, and Malayalam.
+
+### Deliberately not on this list
+
+- Anything that needs the model to look at the screen and tap — the open design
+  questions in `STATUS.md` still explain why.
+- A local LLM on the phone.
+- Wake-by-name on the laptop (decided against; Caps Lock is the trigger).
+- Vector memory on the 4 GB laptop.
 
 ---
 
