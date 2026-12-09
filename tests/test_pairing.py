@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -119,6 +120,55 @@ class PairingTests(unittest.TestCase):
         with self.assertRaises(pairing.PairError) as raised:
             pairing.redeem(code)
         self.assertIn("Too many", str(raised.exception))
+
+    # ── one code, one token ────────────────────────────────────────────────
+
+    def test_two_simultaneous_right_codes_yield_exactly_one_token(self) -> None:
+        # The old redeem read the file, compared, then unlinked: two requests
+        # with the right code could both pass the compare. The claim makes the
+        # loser see no code at all.
+        code = pairing.issue()
+        barrier = threading.Barrier(2)
+        won: list[str] = []
+        refused: list[pairing.PairError] = []
+        guard = threading.Lock()
+
+        def attempt() -> None:
+            barrier.wait(timeout=5)
+            try:
+                token = pairing.redeem(code)
+                with guard:
+                    won.append(token)
+            except pairing.PairError as exc:
+                with guard:
+                    refused.append(exc)
+
+        threads = [threading.Thread(target=attempt) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        self.assertEqual(won, [TOKEN], "the same code was redeemed twice")
+        self.assertEqual(len(refused), 1)
+        self.assertIn("No pairing code", str(refused[0]))
+
+    def test_a_redemption_leaves_only_the_lock_behind(self) -> None:
+        code = pairing.issue()
+
+        pairing.redeem(code)
+
+        leftovers = sorted(path.name for path in self._dir.iterdir())
+        self.assertEqual(leftovers, [pairing._CODE_FILE.name + ".lock"])
+
+    def test_a_wrong_guess_leaves_the_code_alive(self) -> None:
+        self._write("123456", 60)
+
+        with self.assertRaises(pairing.PairError):
+            pairing.redeem("000000")
+
+        self.assertTrue(pairing._CODE_FILE.exists(), "a wrong guess must not eat the code")
+        self.assertEqual(pairing.redeem("123456"), TOKEN)
 
     def test_status_reports_a_waiting_code(self) -> None:
         self.assertFalse(pairing.status()["pairing_ready"])

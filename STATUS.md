@@ -20,7 +20,7 @@ Where this file and the code disagree, the code wins.
 | Phone app 0.32.0 | Built, installable | **Medium** — I have never seen it run |
 | Phone ↔ laptop relay + memory sync | Implemented, laptop side verified | Low until you sync once |
 | Personality (time-of-day tone, brevity, phrasing) | Built, tested | Medium |
-| Python tests (`tests/`, stdlib unittest) | Persona, quota classification, memory extraction, scheduler/cron, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping, memory review, HUD route auth | Medium — 13 files, 159 cases, run in CI |
+| Python tests (`tests/`, stdlib unittest) | Persona, quota classification, memory extraction, scheduler/cron, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping, memory review, HUD route auth, doccheck | Medium — 14 files, 166 cases, run in CI |
 | Daily check-in + unlock questions (incl. after-meeting) | Built, not yet run on a device | Low |
 | Automation recipes | 8 recipes (WhatsApp ×2, Telegram, YouTube, Spotify, Netflix, Instagram, Maps), **never run on hardware** | Low until you grant accessibility |
 | Android unit tests | Recipe parser, safety gate, trigger caps, question choice, fast-lane commands (58 JVM cases) | Medium — CI runs them; the four new 0.32.0 cases have not run on this machine |
@@ -47,6 +47,20 @@ the Android side still has no test suite.
   characters" message is gone because it was a free oracle for anyone probing
   the port. 14 tests in `tests/test_hud_auth.py` cover every route both ways, a
   refused command that never reaches the handler, and the socket.
+- **Pairing is one-use under a race now** — redeeming read the file, compared the
+  code, then unlinked it, so two requests carrying the right code could both
+  pass the compare and both be handed the token. Redemption runs under a
+  `phone_pair.json.lock` file (`msvcrt` on Windows, `fcntl` elsewhere). An
+  atomic rename was tried first and rejected on evidence: a measured race had
+  **both** concurrent renames of one file report success on Windows. Three tests
+  in `tests/test_pairing.py` cover two simultaneous right codes, the leftover
+  file set, and a wrong guess that must not eat the code.
+- **Doccheck** — `tests/test_doccheck.py` fails when a doc's "N tools" is not
+  `len(phone_tools.catalog())`, when the newest phone version anywhere in the
+  current docs is not the `versionName` in `app/build.gradle.kts`, or when
+  `android/README.md` stops naming the current build. The audit and
+  `SESSION_NOTES.md` are exempt: they are dated snapshots, so quoting a stale
+  tool count or an older build is part of what they are.
 - **The Python suite is a gate** — `.github/workflows/tests.yml` runs
   `uv sync --frozen`, `compileall` and the 159 tests on every push that touches
   `src/` or `tests/`. It runs on `windows-latest` on purpose: several tool
@@ -174,9 +188,10 @@ the Android side still has no test suite.
 
 Ordered by what's worth doing next, not by what's easiest.
 
-**Track A of the 2026-12-09 audit is two-thirds closed**: the HUD's read and control routes now
-require loopback or the phone token, and the Python suite runs in CI. What is left of Track A is
-atomic pairing redemption plus a doccheck test — [`docs/AUDIT_2026-12-09.md`](docs/AUDIT_2026-12-09.md).
+**Track A of the 2026-12-09 audit is closed**: the HUD's read and control routes require loopback or
+the phone token, the Python suite runs in CI, pairing redemption is serialised, and a doccheck test
+pins the documented tool counts and phone version. The audit's Tracks B and C are what remains —
+[`docs/AUDIT_2026-12-09.md`](docs/AUDIT_2026-12-09.md).
 
 | # | Item | Why it matters | Size | Who |
 |---|---|---|---|---|

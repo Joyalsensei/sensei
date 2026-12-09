@@ -68,9 +68,12 @@ measurement hole, so the order above changes. Three tracks, in this order.
    `/api/memory`, `/api/traces`, `/api/pipeline`, `/api/command` and the `/ws` handshake
    (`tests/test_hud_auth.py`).
 2. ~~**Python CI.**~~ **Done 2026-12-09.** `.github/workflows/tests.yml` runs `uv sync --frozen`,
-   `compileall` and the 159 tests on `windows-latest` for any `src/` or `tests/` change.
-3. **Atomic pairing redemption**, and a doccheck test so tool counts and versions stop drifting.
-   Still open — the last of Track A.
+   `compileall` and the 166 tests on `windows-latest` for any `src/` or `tests/` change.
+3. ~~**Atomic pairing redemption**, and a doccheck test~~ **Done 2026-12-09.** Redemption runs
+   under a lock file (`msvcrt`/`fcntl`) rather than read-compare-delete; a measured race showed a
+   rename is not enough on Windows. `tests/test_doccheck.py` pins documented tool counts to
+   `phone_tools.catalog()` and the docs' newest phone version to `app/build.gradle.kts`.
+   **Track A is closed.**
 
 **B — prove without the phone**
 

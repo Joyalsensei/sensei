@@ -17,6 +17,11 @@ Two details that matter:
 * Five wrong tries delete the code. A six-digit number is only 10^6 wide, and a
   code with no attempt limit is a code that can be guessed by a script on the
   tailnet.
+* Redemption runs under a lock file. "Read, compare, unlink" lets two
+  simultaneous right codes both pass the compare; an atomic rename does not fix
+  it on Windows, where two concurrent renames of one file can both report
+  success (measured, not assumed). A real file lock is the only thing that
+  holds on both platforms.
 """
 
 from __future__ import annotations
@@ -25,6 +30,8 @@ import json
 import os
 import secrets
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 _STORE_DIR = Path.home() / "Documents" / "sensei_notes"
@@ -98,44 +105,107 @@ def issue(ttl_s: int = CODE_TTL_S) -> str:
 
 
 def redeem(raw_code: str) -> str:
-    """Check a code and hand back the phone token. Consumes the code."""
+    """Check a code and hand back the phone token. Consumes the code.
+
+    Redemptions are serialised by a lock file: when two requests carry the right
+    code, only one may be answered with the token. Without the lock,
+    "read, compare, unlink" lets both pass the compare; a rename is not a
+    substitute on Windows, where two concurrent renames of one file can both
+    report success.
+    """
     expected = _token()
     if not expected:
         raise PairError(
             f"The laptop has no {TOKEN_ENV} set, so there is nothing to pair with.",
         )
 
-    state = _read()
-    if not state:
-        raise PairError(
-            "No pairing code is waiting — run `sensei-agent pair-code` on the laptop.",
-        )
-    if time.time() >= float(state.get("expires_at", 0) or 0):
-        _clear()
-        raise PairError(
-            "That code has expired — run `sensei-agent pair-code` again for a new one.",
-        )
+    with _pairing_lock():
+        state = _read()
+        if not state:
+            raise PairError(
+                "No pairing code is waiting — run `sensei-agent pair-code` on the laptop.",
+            )
+        if time.time() >= float(state.get("expires_at", 0) or 0):
+            _unlink(_CODE_FILE)
+            raise PairError(
+                "That code has expired — run `sensei-agent pair-code` again for a new one.",
+            )
 
-    attempts = int(state.get("attempts", 0) or 0) + 1
-    if attempts > MAX_ATTEMPTS:
-        _clear()
-        raise PairError(
-            "Too many wrong codes — run `sensei-agent pair-code` on the laptop for a new one.",
-        )
+        attempts = int(state.get("attempts", 0) or 0) + 1
+        if attempts > MAX_ATTEMPTS:
+            _unlink(_CODE_FILE)
+            raise PairError(
+                "Too many wrong codes — run `sensei-agent pair-code` on the laptop for a new one.",
+            )
 
-    code = "".join(character for character in str(raw_code) if character.isdigit())
-    if not secrets.compare_digest(code, str(state.get("code", ""))):
-        state["attempts"] = attempts
-        _write(state)
-        raise PairError(f"Wrong code ({attempts} of {MAX_ATTEMPTS}).")
+        code = "".join(character for character in str(raw_code) if character.isdigit())
+        if not secrets.compare_digest(code, str(state.get("code", ""))):
+            state["attempts"] = attempts
+            _write(state)
+            raise PairError(f"Wrong code ({attempts} of {MAX_ATTEMPTS}).")
 
-    _clear()
-    return expected
+        _unlink(_CODE_FILE)
+        return expected
+
+
+@contextmanager
+def _pairing_lock() -> Iterator[None]:
+    """Serialise redemptions across threads *and* processes.
+
+    A byte-range lock on ``phone_pair.json.lock``: ``msvcrt`` on Windows,
+    ``fcntl`` everywhere else, both stdlib. The code file itself stays where the
+    CLI wrote it, so a crash mid-redemption can leave the lock file behind but
+    never a half-consumed code.
+    """
+    lock_path = _CODE_FILE.with_name(_CODE_FILE.name + ".lock")
+    try:
+        handle = open(lock_path, "a+b")
+    except OSError as exc:
+        raise PairError(f"Couldn't open the pairing lock: {exc}") from None
+    try:
+        # msvcrt locks a byte range, so there has to be a byte to lock.
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"0")
+            handle.flush()
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        except OSError as exc:
+            raise PairError(f"Couldn't lock the pairing code: {exc}") from None
+        try:
+            yield
+        finally:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        handle.close()
 
 
 def _read() -> dict[str, object] | None:
+    return _read_path(_CODE_FILE)
+
+
+def _read_path(path: Path) -> dict[str, object] | None:
     try:
-        return json.loads(_CODE_FILE.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
 
@@ -147,8 +217,8 @@ def _write(state: dict[str, object]) -> None:
         pass
 
 
-def _clear() -> None:
+def _unlink(path: Path) -> None:
     try:
-        _CODE_FILE.unlink()
+        path.unlink()
     except Exception:
         pass

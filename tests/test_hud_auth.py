@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from concurrent.futures import CancelledError as FutureCancelledError
 import sys
 import tempfile
 import unittest
@@ -76,8 +77,10 @@ class HudAuthTests(unittest.TestCase):
 
         Starlette's TestClient cancels the endpoint task as soon as the session
         closes, so a healthy long-lived socket leaves ``ContextManager.__exit__``
-        raising ``CancelledError`` from the harness, not from the app. The frame
-        is what these tests are about, so the hang-up noise is dropped.
+        raising ``CancelledError`` from the harness, not from the app. From
+        Python 3.13 that is ``concurrent.futures.CancelledError``, which is no
+        longer the same class as ``asyncio.CancelledError``. The frame is what
+        these tests are about, so both are dropped.
         """
         session = client.websocket_connect(url)
         session.__enter__()
@@ -86,7 +89,7 @@ class HudAuthTests(unittest.TestCase):
         finally:
             try:
                 session.__exit__(None, None, None)
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, FutureCancelledError):
                 pass
 
     # ── reads ─────────────────────────────────────────────────────────────
