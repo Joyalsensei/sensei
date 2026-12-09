@@ -132,7 +132,7 @@ PARALLEL — THE PHONE (Phase 7, built)
     no  → the phone stays on its own and says so instead of pretending
 ```
 
-**Communication:** MCP Server ↔ Voice Agent over SSE (in-process auto-start). Dashboard reads the same memory DB read-only (plus psutil) and streams live events (state / conversation / memory / system) to the page over a WebSocket; a 5s HTTP poll of `/api/state` remains only as a fallback for standalone HUDs watching a separate agent process.
+**Communication:** MCP Server ↔ Voice Agent over SSE (in-process auto-start). Dashboard reads the same memory DB through `memory_store` (plus psutil) and streams live events (state / conversation / memory / system) to the page over a WebSocket; the only HUD writes are the memory-review routes (edit / forget one fact), accepted from this machine or with the phone token; a 5s HTTP poll of `/api/state` remains only as a fallback for standalone HUDs watching a separate agent process.
 
 **Phone communication:** the same FastAPI app serves `/phone/health`, `/phone/tools`
 (the laptop's tool catalogue, built by registering the real tool modules against a
@@ -251,7 +251,7 @@ the dashboard bind `0.0.0.0` instead of localhost.
 - [ ] Semantic memory recall — deliberately deferred (see Phase 3)
 
 ### Phase 6 — Polish & Resume-Ready 🚧 In progress
-- [x] Web dashboard with dark theme and animated orb — **built**: `sensei-agent dashboard` → http://127.0.0.1:8090 (conversation, memory, system, calendar, agenda panels, live WebSocket events, read-only)
+- [x] Web dashboard with dark theme and animated orb — **built**: `sensei-agent dashboard` → http://127.0.0.1:8090 (conversation, memory, system, calendar, agenda panels, live WebSocket events, memory review with edit/forget)
 - [x] FRIDAY Steps 1+2 — background SENSEI + wake word — **built**: `standby.py` (modes ambient/session/quiet, Caps Lock talk-toggle w/ LED, agent spawn/kill, mic handoff, singleton pid lock, idle watchdog) + `wake_word.py` (openWakeWord "SENSEI" listener, model from `models/sensei.onnx` / `SENSEI_WAKE_MODEL`). The listener is wired and degrades gracefully; the custom model was **deliberately dropped on 2026-11-18** (user decision, no wake-word wanted) — Caps Lock is the trigger, and `examples/record_wake_samples.py` remains for anyone who wants to train one
 - [x] Local traces — `/api/traces`, per-turn latency/model/tool activity
 - [x] Phone app — see Phase 7

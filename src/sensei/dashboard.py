@@ -46,9 +46,11 @@ watching a separate agent process, the page keeps a slow 5 s fallback poll of
 ``/api/state`` so it still sees file-based state changes.
 
 Deliberately lightweight: FastAPI + uvicorn are already installed (transitive
-deps of fastmcp). The HUD views keep the memory DB read-only; the single
-exception is ``/phone/sync``, which merges facts saved on the phone and is the
-only endpoint here allowed to write. Run with ``--port`` to change the port
+deps of fastmcp). The HUD views read the memory DB through its own module, and
+only three things may write: ``/phone/sync`` (facts merged from the phone) and
+the two memory-review routes (edit / forget one fact), which accept a local
+request only — or one carrying ``SENSEI_PHONE_TOKEN`` when the dashboard is
+bound to the tailnet. Run with ``--port`` to change the port
 (default 8090 — 8000 belongs to the FastMCP server) and ``--host`` to bind
 elsewhere. The bind address defaults to 127.0.0.1 (local only) unless
 ``SENSEI_PHONE_TOKEN`` is set — then the phone is expected to connect over the
@@ -75,7 +77,14 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse
 
 from sensei import hud_state, pairing, phone_tools
-from sensei.memory_store import _DB_PATH, add_fact, count_facts, list_facts
+from sensei.memory_store import (
+    _DB_PATH,
+    add_fact,
+    count_facts,
+    delete_fact,
+    list_facts,
+    update_fact,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -123,18 +132,19 @@ def _recent_conversation(limit: int = 40) -> list[dict[str, Any]]:
     return [dict(r) for r in reversed(rows)]
 
 
-def _facts() -> list[dict[str, Any]]:
-    conn = _read_db()
-    if conn is None:
-        return []
+def _facts(limit: int = 200) -> list[dict[str, Any]]:
+    """Facts for the HUD, newest first, with the id the review view edits by.
+
+    Read through ``memory_store.list_facts`` rather than the read-only
+    connection: the review panel needs the same row shape the write routes
+    return, and a second hand-written SELECT here is how the two drift apart.
+    """
     try:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT text, category, created_at, times_used FROM facts ORDER BY id DESC LIMIT 50"
-        ).fetchall()
-    finally:
-        conn.close()
-    return [dict(r) for r in rows]
+        facts = list_facts()
+    except Exception:
+        logger.debug("Could not read facts", exc_info=True)
+        return []
+    return list(reversed(facts))[:limit]
 
 
 def _agent_state() -> str:
@@ -364,6 +374,88 @@ def api_state() -> dict[str, Any]:
         "activity": _recent_activity(),
         "pipeline": hud_state.read_pipeline(),
     }
+
+
+# ── Memory review ────────────────────────────────────────────────────────────
+# The HUD can show what SENSEI remembers and correct it. Writes are limited to
+# this machine, or to the phone's token when the dashboard is on the tailnet —
+# "edit my memories" must never be a route a random tailnet peer can call.
+
+
+def _require_memory_writer(request: Request) -> None:
+    host = (request.client.host if request.client else "") or ""
+    if host in ("127.0.0.1", "::1", "localhost"):
+        return
+    expected = _phone_token()
+    received = request.headers.get("x-sensei-token", "").strip()
+    if expected and received == expected:
+        return
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            "Memory edits are allowed from the machine running SENSEI, "
+            "or with the phone token."
+        ),
+    )
+
+
+async def _json_object(request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    return body if isinstance(body, dict) else {}
+
+
+@app.get("/api/memory")
+def api_memory() -> dict[str, Any]:
+    """Everything SENSEI remembers, newest first — the review panel's source."""
+    facts = _facts()
+    return {"facts": facts, "count": len(facts)}
+
+
+@app.put("/api/memory/{fact_id}")
+async def api_memory_edit(fact_id: int, request: Request) -> dict[str, Any]:
+    """Correct one fact in place, keeping its id, trust and usage counter.
+
+    An edit is not a re-store: it must not run the near-duplicate rule and
+    rewrite some other row, which is exactly what forgetting the user meant
+    feels like.
+    """
+    _require_memory_writer(request)
+    body = await _json_object(request)
+    text = str(body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="A memory needs some text.")
+    if len(text) > 500:
+        raise HTTPException(
+            status_code=422,
+            detail="That memory is too long — keep it under 500 characters.",
+        )
+    raw_category = body.get("category")
+    category = None if raw_category is None else str(raw_category).strip()
+    if category is not None and len(category) > 40:
+        raise HTTPException(
+            status_code=422, detail="A category is at most 40 characters."
+        )
+    updated = await asyncio.to_thread(update_fact, fact_id, text, category)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="That memory is already gone.")
+    hud_state.publish_event(
+        "memory", {"text": updated["text"], "category": updated.get("category", "")}
+    )
+    return {"ok": True, "fact": updated}
+
+
+@app.delete("/api/memory/{fact_id}")
+async def api_memory_forget(fact_id: int, request: Request) -> dict[str, Any]:
+    """Forget exactly one fact — the button behind the review panel."""
+    _require_memory_writer(request)
+    removed = await asyncio.to_thread(delete_fact, fact_id)
+    if removed is None:
+        raise HTTPException(status_code=404, detail="That memory is already gone.")
+    hud_state.publish_event("memory_forget", {"text": removed["text"]})
+    return {"ok": True, "forgotten": removed["text"]}
 
 
 @app.get("/api/pipeline")

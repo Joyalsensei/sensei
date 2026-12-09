@@ -396,6 +396,53 @@ def match_facts(query: str, limit: int = 3) -> list[dict[str, Any]]:
     return [{**_fact_row(r), "score": score} for score, _, r in scored[:limit]]
 
 
+def update_fact(
+    fact_id: int,
+    text: str,
+    category: str | None = None,
+) -> dict[str, Any] | None:
+    """Edit one fact in place, keeping its id, trust and usage history.
+
+    Deliberately separate from :func:`add_fact`: storing a fact runs the
+    near-duplicate rule and can rewrite a *different* row, which is wrong when
+    the user is looking at one specific memory and correcting it. Returns the
+    updated fact, or ``None`` when the id no longer exists.
+    """
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("A fact needs some text.")
+    with _lock:
+        conn = _connect()
+        try:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT id, text, category, created_at, last_used_at, "
+                "times_used, trust FROM facts WHERE id = ?",
+                (fact_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            if category is None:
+                conn.execute(
+                    "UPDATE facts SET text = ? WHERE id = ?", (text, fact_id)
+                )
+            else:
+                conn.execute(
+                    "UPDATE facts SET text = ?, category = ? WHERE id = ?",
+                    (text, (category or "").strip(), fact_id),
+                )
+            conn.commit()
+            updated = dict(row)
+            updated["text"] = text
+            updated["category"] = (
+                row["category"] if category is None else (category or "").strip()
+            )
+        finally:
+            conn.close()
+    logger.info("Fact edited (id=%s): %r", fact_id, text)
+    return updated
+
+
 def delete_fact(fact_id: int) -> dict[str, Any] | None:
     """Delete exactly one fact by id. Returns the removed fact, or ``None``.
 

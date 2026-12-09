@@ -14,7 +14,7 @@ Where this file and the code disagree, the code wins.
 | 64 laptop tools | Working | High |
 | Quota survival (Gemini rotation, Groq STT rotation) | Working | High — fixes came from live 429 logs |
 | Memory (SQLite facts + extraction) | Working (v1, keyword recall) | Medium |
-| HUD / control room at :8090 | Working | High |
+| HUD / control room at :8090 | Working — orb, pipeline, agenda, memory review | High |
 | Standby, Caps Lock, mic handoff | Working | High |
 | Wake-by-name ("Hey SENSEI") | **Dropped 2026-11-18** — Caps Lock is the trigger | High |
 | Phone app 0.32.0 | Built, installable | **Medium** — I have never seen it run |
@@ -46,6 +46,17 @@ the Android side still has no test suite.
   `tests/test_memory_forget.py` cover the winner cases, the refusal, stopword
   queries, untrusted facts and a double delete. It reaches the phone for free
   as `pc_forget_memory` through the relay catalogue (64 tools now).
+- **Memory review in the HUD** — a "WHAT I KNOW" panel lists every fact with its
+  category (and an `unverified` tag for anything extracted from text that looked
+  like an injection), with inline **edit** and a confirm-gated **forget** per row.
+  `PUT /api/memory/{id}` edits in place through `memory_store.update_fact`, so an
+  edit keeps the row's id, trust and usage count and cannot rewrite a *different*
+  near-duplicate — which is the bug people would notice. `DELETE /api/memory/{id}`
+  and `GET /api/memory` complete it. Writes are accepted only from the machine
+  running SENSEI, or from a tailnet client carrying `SENSEI_PHONE_TOKEN`, so the
+  panel never becomes a way to edit memories over the network. 13 tests in
+  `tests/test_memory_api.py` cover see / edit / forget, the "already gone" 404s,
+  blanks and overlong text, and all three access cases.
 - **Plan** — `FUTURE_PLANS.md` section 0 (2026-12-09) now orders the work. The
   device is not a gate: anything whose logic is pure gets tested here or in CI,
   and the laptop-side features that the phone consumes over HTTP move first.
