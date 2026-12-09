@@ -72,6 +72,7 @@ class ToolRegistry(
                 "Nothing to save."
             } else {
                 withContext(Dispatchers.IO) { memory.remember(text) }
+                factsCache = null
                 "Saved: $text"
             }
         },
@@ -456,6 +457,38 @@ class ToolRegistry(
     )
 
     /**
+     * The daily tools, always in the prompt; the rest are fetched by name.
+     *
+     * All of them used to be sent every turn. That is fine over a laptop's
+     * connection and wasteful on a phone: every schema is uplink before the
+     * model has said a word, and a smaller request starts sooner.
+     */
+    private val phoneActive: MutableSet<String> =
+        java.util.concurrent.CopyOnWriteArraySet()
+
+    private val phoneFinder: Tool = Tool(
+        name = "find_phone_tools",
+        description = "Find a tool that runs on this phone by what you want to do. The " +
+            "everyday tools are already offered; call this for the rest — recipes, opening a " +
+            "settings page, volume, flashlight, directions, a calendar event, notes or triggers. " +
+            "The matches become available to call on your next step.",
+        scope = ToolScope.BOTH,
+        parameters = objectSchema("about" to "What you want to do, in a few words."),
+    ) { args -> findPhoneTools(args.optString("about")) }
+
+    @Volatile
+    private var declarationsCache: JSONArray? = null
+
+    @Volatile
+    private var declarationsKey: String = ""
+
+    @Volatile
+    private var factsCache: List<String>? = null
+
+    @Volatile
+    private var factsCachedAt = 0L
+
+    /**
      * The laptop's own tools, fetched over the relay.
      *
      * Replaced wholesale on every successful sync: the laptop is the authority
@@ -476,7 +509,7 @@ class ToolRegistry(
      * ordinary one costs a third of the prompt.
      */
     private val laptopActive: MutableSet<String> =
-        java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        java.util.concurrent.CopyOnWriteArraySet()
 
     fun laptopToolCount(): Int = laptopCatalogue.size
 
@@ -497,6 +530,7 @@ class ToolRegistry(
      */
     fun setLaptopCatalogue(items: List<RelayTool>) {
         val relay = this.relay ?: return
+        declarationsCache = null
         val names = items.map { it.name }.toSet()
         // A tool the laptop no longer has must stop being offered.
         laptopActive.retainAll(names)
@@ -524,9 +558,11 @@ class ToolRegistry(
                 ToolScope.PHONE -> backend == Backend.PHONE
                 ToolScope.PC -> backend == Backend.PC
             }
-        }
-        if (backend != Backend.PC || laptopCatalogue.isEmpty()) return local
-        return local + laptopOffered + finder
+        }.filter { tool -> tool.name in PHONE_OFFERED || tool.name in phoneActive }
+
+        val offered = local + phoneFinder
+        if (backend != Backend.PC || laptopCatalogue.isEmpty()) return offered
+        return offered + laptopOffered + finder
     }
 
     /**
@@ -563,8 +599,29 @@ class ToolRegistry(
         }
         val best = scored.sortedByDescending { it.first }.take(MAX_FINDER_HITS).map { it.second }
         for (tool in best) laptopActive += tool.name.removePrefix(LAPTOP_PREFIX)
+        declarationsCache = null
         return "Now available: " + best.joinToString("; ") { tool ->
             "${tool.name} — ${tool.description.removePrefix("Runs on the Windows laptop: ")}"
+        }
+    }
+
+    /** The phone counterpart of [findLaptopTools], with the same word matching. */
+    private fun findPhoneTools(about: String): String {
+        val words = about.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 2 }
+        val scored = tools.mapNotNull { tool ->
+            val haystack = (tool.name.replace('_', ' ') + " " + tool.description).lowercase()
+            val score = words.count { haystack.contains(it) }
+            if (score > 0) score to tool else null
+        }
+        if (scored.isEmpty()) {
+            return "No phone tool matched \"$about\". The everyday ones are already " +
+                "offered; try describing the action differently."
+        }
+        val best = scored.sortedByDescending { it.first }.take(MAX_FINDER_HITS).map { it.second }
+        for (tool in best) phoneActive += tool.name
+        declarationsCache = null
+        return "Now available: " + best.joinToString("; ") { tool ->
+            "${tool.name} — ${tool.description}"
         }
     }
 
@@ -573,8 +630,12 @@ class ToolRegistry(
 
     /** The `functionDeclarations` array for the Gemini request. */
     fun declarationsFor(backend: Backend): JSONArray {
+        val offered = toolsFor(backend)
+        val key = backend.name + "|" + offered.joinToString(",") { it.name }
+        declarationsCache?.let { if (key == declarationsKey) return it }
+
         val declarations = JSONArray()
-        for (tool in toolsFor(backend)) {
+        for (tool in offered) {
             declarations.put(
                 JSONObject()
                     .put("name", tool.name)
@@ -582,12 +643,25 @@ class ToolRegistry(
                     .put("parameters", tool.parameters),
             )
         }
+        declarationsCache = declarations
+        declarationsKey = key
         return declarations
     }
 
-    /** Recent facts to put straight into the system prompt. */
-    suspend fun recentFactsForPrompt(limit: Int): List<String> =
-        withContext(Dispatchers.IO) { memory.recall("", limit) }
+    /**
+     * Recent facts to put straight into the system prompt. Cached briefly: the
+     * prompt is built every round, and this query was on the critical path of
+     * every single model request.
+     */
+    suspend fun recentFactsForPrompt(limit: Int): List<String> {
+        val cached = factsCache
+        val now = System.currentTimeMillis()
+        if (cached != null && now - factsCachedAt < FACTS_TTL_MS) return cached.take(limit)
+        val facts = withContext(Dispatchers.IO) { memory.recall("", limit) }
+        factsCache = facts
+        factsCachedAt = now
+        return facts
+    }
 
     /**
      * Launch an installed app by the name the user said.
@@ -596,7 +670,7 @@ class ToolRegistry(
      * same request — and it never guesses at something that isn't installed,
      * because "opened YouTube" when nothing happened is worse than a refusal.
      */
-    private suspend fun openApp(raw: String): String = withContext(Dispatchers.IO) {
+    suspend fun openApp(raw: String): String = withContext(Dispatchers.IO) {
         val wanted = appKey(raw)
         if (wanted.isEmpty()) return@withContext "Which app do you want me to open?"
 
@@ -638,16 +712,29 @@ class ToolRegistry(
 
     /** Everything the launcher would show; requires the launcher <queries> entry. */
     private fun installedApps(): List<Pair<String, String>> {
+        val now = System.currentTimeMillis()
+        val cached = appsCached
+        if (cached.isNotEmpty() && now - appsCachedAt < APP_CACHE_MS) return cached
+
         val pm = context.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return pm.queryIntentActivities(launcher, 0)
+        val apps = pm.queryIntentActivities(launcher, 0)
             .mapNotNull { info ->
                 val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
                 info.loadLabel(pm).toString().trim() to pkg
             }
             .filter { it.first.isNotEmpty() }
             .distinctBy { it.second }
+        appsCached = apps
+        appsCachedAt = now
+        return apps
     }
+
+    @Volatile
+    private var appsCachedAt = 0L
+
+    @Volatile
+    private var appsCached: List<Pair<String, String>> = emptyList()
 
     /** "You Tube" and "YouTube" are the same app. */
     private fun appKey(name: String): String =
@@ -698,7 +785,37 @@ class ToolRegistry(
             "remember_fact",
             "run_recipe",
             "set_triggered_questions",
+            "get_current_time",
+            "read_calendar",
+            "list_reminders",
+            "device_status",
         )
+
+        /** The phone tools worth carrying in every prompt. */
+        val PHONE_OFFERED = setOf(
+            "remember_fact",
+            "recall_facts",
+            "save_note",
+            "search_notes",
+            "get_current_time",
+            "open_app",
+            "set_timer",
+            "set_alarm",
+            "set_reminder",
+            "list_reminders",
+            "cancel_reminder",
+            "read_calendar",
+            "call_contact",
+            "search_web",
+            "weather",
+            "morning_briefing",
+            "device_status",
+        )
+
+        /** Launcher scans are expensive; "open x" twice isn't. */
+        private const val APP_CACHE_MS = 2 * 60_000L
+
+        private const val FACTS_TTL_MS = 60_000L
 
         /** Apps people ask for by name whose package the launcher query may miss. */
         val KNOWN_PACKAGES = mapOf(

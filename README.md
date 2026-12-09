@@ -113,7 +113,7 @@ Once running, speak to SENSEI and it will respond with a time-aware greeting.
 
 ## 📱 SENSEI on the phone
 
-A native Android app (`android/`, current build **0.30.0**) that thinks and
+A native Android app (`android/`, current build **0.32.0**) that thinks and
 speaks on the phone, and borrows the laptop's tools when the laptop is there.
 
 | | |
@@ -247,7 +247,7 @@ sensei/
 | **4 — Agentic Reasoning** | ✅ Complete (interruptions, tool chaining, proactive agent, quota guards, silent-reasoning scratchpad) |
 | **5 — Breadth** | 🚧 Partial — markets/GitHub/calendar breadth shipped (`tools/breadth.py`, `calendar_client.py`); personality tuning still to do |
 | **6 — Dashboard & Polish** | 🚧 In progress — HUD v1, standby + Caps Lock + wake-word listener, local traces all built; architecture diagram and demo video still to do |
-| **7 — Phone app** | ✅ Built — own brain on three free providers, 30 phone tools, full laptop relay, shared memory, reminders, voices, unlock questions, automation recipes (v0.30.0) |
+| **7 — Phone app** | ✅ Built — own brain on three free providers, phone tools, full laptop relay, shared memory, reminders, voices, unlock questions, automation recipes (v0.32.0) |
 
 Open work, in order of value: on-device confirmation of the 0.30.0 features
 (unlock questions, recipes, orb), tests for the Android brain and receivers (the
@@ -289,7 +289,7 @@ uv run sensei-agent pair-code
 # Tests (stdlib unittest — no extra dependency)
 .venv/Scripts/python.exe -m unittest discover -s tests -v
 
-# Android unit tests (recipe parser + trigger caps; CI runs these too)
+# Android unit tests (recipes, trigger caps, fast-lane commands; CI runs them too)
 cd android && gradle :app:testDebugUnitTest
 
 # Wake-by-name was dropped on 2026-11-18 by choice: Caps Lock is the trigger.

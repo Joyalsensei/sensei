@@ -95,6 +95,7 @@ class GeminiClient(private val apiKey: String) : LlmClient {
                     dead += model
                     lastProblem = attempt.message
                 }
+                is Attempt.Stalled -> throw BrainException(attempt.message)
                 is Attempt.Busy -> {
                     sawQuota = true
                     lastProblem = attempt.message
@@ -173,9 +174,9 @@ class GeminiClient(private val apiKey: String) : LlmClient {
                 }
             }
         } catch (e: IOException) {
-            // Timeout or no network: this model isn't answering. Move on, and
-            // keep a sentence the user can act on for if every model fails.
-            Attempt.Busy(networkText(e), 0L)
+            // Timeout or no network: the route, not this model's quota. Another
+            // model on the same route only doubles the wait.
+            Attempt.Stalled(networkText(e))
         }
     }
 
@@ -223,6 +224,7 @@ class GeminiClient(private val apiKey: String) : LlmClient {
                     dead += model
                     lastProblem = attempt.message
                 }
+                is Attempt.Stalled -> throw BrainException(attempt.message)
                 is Attempt.Busy -> lastProblem = attempt.message
                 is Attempt.Fatal -> throw BrainException(attempt.message)
             }
@@ -370,8 +372,10 @@ class GeminiClient(private val apiKey: String) : LlmClient {
                 return@withContext Attempt.Ok(putTogether())
             }
         } catch (e: IOException) {
-            // Keep what was already said; a stall mid-answer ends the turn.
-            if (emitted) Attempt.Ok(putTogether()) else Attempt.Busy(networkText(e), 0L)
+            // Keep what was already said; a stall before the first word is the
+            // route, so hand the turn to the next provider instead of walking
+            // the rest of this provider's models over the same broken route.
+            if (emitted) Attempt.Ok(putTogether()) else Attempt.Stalled(networkText(e))
         }
     }
 
@@ -515,6 +519,9 @@ class GeminiClient(private val apiKey: String) : LlmClient {
         /** Quota/busy/network: a working model that can't answer right now. */
         data class Busy(val message: String, val waitMs: Long) : Attempt
 
+        /** The route itself stalled; another model on it won't help. */
+        data class Stalled(val message: String) : Attempt
+
         /** The request or key itself is wrong; no other model will help. */
         data class Fatal(val message: String) : Attempt
     }
@@ -557,13 +564,13 @@ class GeminiClient(private val apiKey: String) : LlmClient {
         private const val CALL_TIMEOUT_S = 22L
 
         /** Stop walking the chain once a turn has already taken this long. */
-        private const val TURN_BUDGET_MS = 25_000L
+        private const val TURN_BUDGET_MS = 10_000L
 
-        private const val STREAM_READ_TIMEOUT_S = 12L
-        private const val STREAM_CALL_TIMEOUT_S = 120L
+        private const val STREAM_READ_TIMEOUT_S = 6L
+        private const val STREAM_CALL_TIMEOUT_S = 60L
 
         /** Longest single rate-limit wait worth sitting through mid-turn. */
-        private const val MAX_INLINE_WAIT_MS = 8_000L
+        private const val MAX_INLINE_WAIT_MS = 2_500L
 
         // Reached only when every provider has failed, so it must not blame
         // one of them.

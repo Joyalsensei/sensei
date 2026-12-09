@@ -1,6 +1,6 @@
 # SENSEI — Status
 
-The honest state of the project: what works, what doesn't, what's next, and how to check each claim yourself. Updated **2026-11-18**, phone build **0.30.0**.
+The honest state of the project: what works, what doesn't, what's next, and how to check each claim yourself. Updated **2026-11-21**, phone build **0.32.0**.
 
 Where this file and the code disagree, the code wins.
 
@@ -17,13 +17,13 @@ Where this file and the code disagree, the code wins.
 | HUD / control room at :8090 | Working | High |
 | Standby, Caps Lock, mic handoff | Working | High |
 | Wake-by-name ("Hey SENSEI") | **Dropped 2026-11-18** — Caps Lock is the trigger | High |
-| Phone app 0.30.0 | Built, installable | **Medium** — I have never seen it run |
+| Phone app 0.32.0 | Built, installable | **Medium** — I have never seen it run |
 | Phone ↔ laptop relay + memory sync | Implemented, laptop side verified | Low until you sync once |
 | Personality (time-of-day tone, brevity, phrasing) | Built, tested | Medium |
 | Python tests (`tests/`, stdlib unittest) | Persona, quota classification, memory extraction, scheduler/cron, pairing, `/phone/pair`, relay refusals, sync merge, orb mapping | Medium — 10 files, 122 cases |
 | Daily check-in + unlock questions (incl. after-meeting) | Built, not yet run on a device | Low |
 | Automation recipes | 8 recipes (WhatsApp ×2, Telegram, YouTube, Spotify, Netflix, Instagram, Maps), **never run on hardware** | Low until you grant accessibility |
-| Android unit tests | Recipe parser, safety gate, trigger caps, question choice (43 JVM cases) | Medium — ran locally, CI runs them now |
+| Android unit tests | Recipe parser, safety gate, trigger caps, question choice, fast-lane commands (58 JVM cases) | Medium — CI runs them; the four new 0.32.0 cases have not run on this machine |
 | Always-on-top orb (`sensei-agent orb`) | Built | Medium — Tkinter, no new dependency |
 
 Overall: **~90% for daily use, ~85% against the original plan.** The shortfall is
@@ -48,10 +48,11 @@ the Android side still has no test suite.
   trust, submit gates, per-fact failures) and `test_scheduler.py` (cron
   arithmetic, interval no-burst, once/disable, store housekeeping) — the
   scheduler tests found a real bug: Sunday written as `7` never fired.
-- **Android unit tests** — `android/app/src/test/`: 43 cases over the recipe
+- **Android unit tests** — `android/app/src/test/`: 54 cases over the recipe
   parser (allowlist, placeholders, step cap, refusals), the automation safety
-  gate (accessibility, confirmation, blanks), the trigger caps and the choice
-  between a just-ended meeting and a stored fact. The rules were pulled into
+  gate (accessibility, confirmation, blanks), the trigger caps, the choice
+  between a just-ended meeting and a stored fact, and the fast-lane matcher
+  for timers, alarms, reminders, app launches, volume, torch and playback. The rules were pulled into
   pure objects (`TriggerRules`, `TriggerQuestion`, `AutomationGate`) so they run
   on a plain JVM; `android-apk` runs `:app:testDebugUnitTest` before the APK.
 - **Unlock questions** — `TriggeredQuestions.kt` + `UnlockReceiver.kt`: a fact-
@@ -96,7 +97,7 @@ the Android side still has no test suite.
   single use); the phone redeems it for the token instead of you copying a
   32-character secret across machines.
 
-### Phone (Kotlin, ~8k lines, 0.30.0)
+### Phone (Kotlin, ~8k lines, 0.32.0)
 
 - **Own brain** — Groq → Gemini → OpenRouter in that order, multi-key per
   field, 3-minute cooldown on a spent key, 512-token answers, size-capped
@@ -131,11 +132,11 @@ Ordered by what's worth doing next, not by what's easiest.
 
 | # | Item | Why it matters | Size | Who |
 |---|---|---|---|---|
-| 1 | **Install 0.30.0 and run the new features once** | Typing and `pc_*` are confirmed, but unlock questions, recipes and the accessibility grant have never run on hardware. One pass converts "should work" into "works" | 10 min | you |
+| 1 | **Install 0.32.0 and run the new features once** | Typing and `pc_*` are confirmed, but unlock questions, recipes and the accessibility grant have never run on hardware. One pass converts "should work" into "works" | 10 min | you |
 | 2 | **Restart the laptop's `console`/`standby`** | A dashboard from a previous session answers `/phone/tools` with 404, so the relay looks broken while the code is fine | 1 command | you |
 | 3 | **Grant accessibility (Settings → Accessibility → SENSEI)** | Without it `run_recipe` honestly refuses; with it, recipes are live | 1 min | you |
 | 4 | **Record the demo video** | The shot list is written (`docs/DEMO_SCRIPT.md`); the recording needs your screen, voice and phone | ~1 h | you |
-| 5 | **Android tests, the rest** | 43 plain-JVM tests now cover the parser, the automation safety gate, the trigger caps and the question choice, and run in CI. The brain, receivers, UI and accessibility runner still have none, and none of it can be exercised without a device | days | me |
+| 5 | **Android tests, the rest** | 54 plain-JVM tests now cover the parser, the automation safety gate, the trigger caps, the question choice and the fast-lane commands, and run in CI. The brain, receivers, UI and accessibility runner still have none, and none of it can be exercised without a device | days | me |
 | 6 | **Semantic memory (vectors)** | Keyword recall misses paraphrases. Deliberately deferred on a 4 GB laptop | 1 day | me |
 | 7 | **ElevenLabs tier** | A key in `.env` was rejected by the server, so that tier is dead weight | 5 min | you |
 
@@ -231,7 +232,7 @@ uv run sensei-agent orb
 ```
 
 On the phone: the first transcript line prints the version (should read
-**v0.30.0**), the chip should turn `PC` after a sync, and the status line should
+**v0.32.0**), the chip should turn `PC` after a sync, and the status line should
 report the laptop's tool count.
 
 ---
@@ -271,6 +272,8 @@ report the laptop's tool count.
 
 | Version | What landed |
 |---|---|
+| 0.32.0 | Snappier turns: tuned speech endpointing, optional on-device recognition, local voice for confirmations, 6s provider stalls with a 10s budget and latency routing, local time/device/calendar/reminder answers, lazy phone tools |
+| 0.31.0 | Local fast lane for timers, alarms, reminders, app launches, volume, torch and playback |
 | 0.30.0 | Personality block, unlock questions, automation recipes, `docs/ARCHITECTURE.md` + demo shot list |
 | 0.20.0 | Bubble transcript |
 | 0.21.0 | Orb states (idle/listening/thinking/speaking) |

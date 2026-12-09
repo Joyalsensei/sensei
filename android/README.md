@@ -12,7 +12,7 @@ mic → Android STT → text → LLM chain (Groq → Gemini → OpenRouter) → 
 Only text goes to the network. Speech recognition and synthesis are Android's
 own, so no audio leaves the phone.
 
-Current build: **0.30.0** (`versionCode` 30, `app/build.gradle.kts`).
+Current build: **0.32.0** (`versionCode` 32, `app/build.gradle.kts`).
 
 ## What works
 

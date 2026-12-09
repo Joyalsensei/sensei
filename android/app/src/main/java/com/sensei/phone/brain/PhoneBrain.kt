@@ -1,5 +1,8 @@
 package com.sensei.phone.brain
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDateTime
@@ -28,6 +31,15 @@ class PhoneBrain(
         private set
 
     /**
+     * True when the reply is already a confirmation — a fast-lane action or a
+     * tool whose own words are the answer. Those are spoken by the phone's own
+     * engine instead of waiting for a cloud synthesis of something that has
+     * already happened.
+     */
+    var lastTurnLocalVoice: Boolean = false
+        private set
+
+    /**
      * @param onSentence called with each finished sentence *while* the answer
      *        is still being written, so the voice can start talking before the
      *        model has finished thinking.
@@ -37,11 +49,13 @@ class PhoneBrain(
         onSentence: suspend (String) -> Unit = {},
     ): String {
         lastTurnTools = emptyList()
+        lastTurnLocalVoice = false
         // "Call mum" gets the dialer opened in a few hundred milliseconds; the
         // model still handles everything this doesn't recognise.
-        quick?.handle(userText)?.let { spoken ->
-            lastTurnTools = listOf("quick_call")
-            return spoken
+        quick?.handle(userText)?.let { fast ->
+            lastTurnTools = listOf(fast.tool)
+            lastTurnLocalVoice = true
+            return fast.spoken
         }
         history += userMessage(userText)
         trimHistory()
@@ -73,13 +87,20 @@ class PhoneBrain(
             }
 
             lastTurnTools = lastTurnTools + calls.map { it.name }
+            // Independent calls — weather and calendar in a briefing, say — don't
+            // need to queue behind each other. Results are zipped back in call
+            // order so the functionResponse sequence still matches the model's.
+            val results = coroutineScope {
+                calls.map { call ->
+                    async {
+                        val tool = registry.find(call.name, backend())
+                        tool?.run(call.args)
+                            ?: "That tool isn't available in this mode."
+                    }
+                }.awaitAll()
+            }
             val responses = JSONArray()
-            val results = mutableListOf<String>()
-            for (call in calls) {
-                val tool = registry.find(call.name, backend())
-                val result = tool?.run(call.args)
-                    ?: "That tool isn't available in this mode."
-                results += result
+            for ((call, result) in calls.zip(results)) {
                 responses.put(
                     JSONObject().put(
                         "functionResponse",
@@ -97,6 +118,7 @@ class PhoneBrain(
                 if (spoken.isNotEmpty() && spoken.length <= MAX_DIRECT_CHARS) {
                     history += JSONObject().put("role", "user").put("parts", responses)
                     trimHistory()
+                    lastTurnLocalVoice = true
                     return spoken
                 }
             }
@@ -238,9 +260,18 @@ class PhoneBrain(
             no bullet lists, no code blocks.
             Be direct and a little warm; you may call the user "boss" occasionally, not every sentence.
 
+            Never announce a tool call before making it. No "Setting that now", no "Let me check",
+            no "One moment" — call the tool silently and let its result be the first thing you say.
+            A preamble costs a whole extra model round trip before the phone does anything, and the
+            tool already speaks in your voice when it has something to say.
+
             When the user asks to open an app on the phone — "open YouTube", "launch WhatsApp" —
             call open_app with the name they used. Don't describe where the icon is, and don't
             offer to walk them through it: just open it.
+
+            The everyday phone tools are already offered. If a request needs a phone tool you
+            don't see — recipes, a settings page, volume, the flashlight, directions, a calendar
+            event — call find_phone_tools once with what you want to do, then call the match.
 
             You can also change the media volume, pause or skip playback, switch the flashlight,
             open settings pages, and set alarms, timers and reminders — do it with the tools

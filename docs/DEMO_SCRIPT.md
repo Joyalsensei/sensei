@@ -18,7 +18,7 @@ the order that survives a bad quota day.
    ```
 
    Leave it running. This also serves the HUD on <http://127.0.0.1:8090>.
-2. **Phone:** install build **0.30.0**, tap **Key**, paste a key, **Sync** to the
+2. **Phone:** install build **0.32.0**, tap **Key**, paste a key, **Sync** to the
    laptop's tailnet address, then `uv run sensei-agent pair-code` and enter the
    six digits. Confirm the chip reads `PC` and the status line reports the tool
    count.

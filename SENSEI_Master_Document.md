@@ -2,7 +2,7 @@
 
 A voice-activated personal AI assistant inspired by J.A.R.V.I.S./F.R.I.D.A.Y. from Iron Man. Built from scratch as a real engineering project.
 
-> **Doc status:** Updated 2026-11-18 to reflect the current code: voice ladder, Gemini quota guard, Groq STT guard, PocketTTS "jane", the HUD, standby plumbing, the Android phone app (0.30.0), the personality layer, triggered questions, automation recipes and the always-on-top orb. Where this document and the code disagree, **the code is the source of truth**.
+> **Doc status:** Updated 2026-11-21 to reflect the current code: voice ladder, Gemini quota guard, Groq STT guard, PocketTTS "jane", the HUD, standby plumbing, the Android phone app (0.32.0), the personality layer, triggered questions, automation recipes and the always-on-top orb. Where this document and the code disagree, **the code is the source of truth**.
 
 ---
 
@@ -36,7 +36,7 @@ SENSEI is not a chatbot with a microphone. It is a personal AI that operates lik
 | Memory — retrieval | **Keyword search** (no embeddings — deliberate, keeps RAM/CPU ~0 on this laptop) | `search_facts` + a small recent-facts digest injected into prompts |
 | Backend | **FastAPI** (already a transitive dep) | Dashboard backend + the token-guarded phone surface — built |
 | Frontend | **HTML/CSS/JS** (single page, WebSocket live events + 5s fallback poll) | Dark HUD with animated orb — built |
-| Phone app | **Kotlin / Android** — `SpeechRecognizer`, `TextToSpeech`, OkHttp, SQLite, no SDK-heavy deps | Own brain (Groq → Gemini → OpenRouter), 30 phone tools, full laptop relay — built (v0.30.0) |
+| Phone app | **Kotlin / Android** — `SpeechRecognizer`, `TextToSpeech`, OkHttp, SQLite, no SDK-heavy deps | Own brain (Groq → Gemini → OpenRouter), phone tools, full laptop relay — built (v0.32.0) |
 | Phone transport | Tailscale tailnet → the dashboard's `/phone/*` endpoints, guarded by `SENSEI_PHONE_TOKEN` | Memory sync + laptop tool catalogue + relay |
 | Phone build | **GitHub Actions** (`android-apk` workflow) | This laptop has no Android SDK/JDK, so CI is the only compiler |
 | Package manager | **uv** | Fast modern Python package manager |
@@ -256,9 +256,9 @@ the dashboard bind `0.0.0.0` instead of localhost.
 - [x] Local traces — `/api/traces`, per-turn latency/model/tool activity
 - [x] Phone app — see Phase 7
 - [ ] Clean GitHub README with architecture diagram + demo video — README is current (2026-11-18) and `docs/ARCHITECTURE.md` now carries real Mermaid diagrams (component map, turn sequence, fallback ladders, relay, sync, recipe flow); the demo video has a shot list in `docs/DEMO_SCRIPT.md` but is not recorded
-- [ ] Automated tests — **Python suite covers** persona, quota classification, memory extraction, the scheduler, pairing, `/phone/pair`, relay refusals and the sync merge (`tests/`), and the **Android side now has 43 JVM tests** for the recipe parser, the automation safety gate and the trigger rules, run by `android-apk` before the APK build. The brain, receivers, UI and accessibility runner still have none, so every Android change is still verified by compiling in CI and by hand on the device
+- [ ] Automated tests — **Python suite covers** persona, quota classification, memory extraction, the scheduler, pairing, `/phone/pair`, relay refusals and the sync merge (`tests/`), and the **Android side now has 58 JVM tests** for the recipe parser, the automation safety gate, the trigger rules and the fast-lane command matcher, run by `android-apk` before the APK build. The brain, receivers, UI and accessibility runner still have none, so every Android change is still verified by compiling in CI and by hand on the device
 
-### Phase 7 — Phone App ✅ Built (v0.30.0)
+### Phase 7 — Phone App ✅ Built (v0.32.0)
 A native Android app (`android/`) where the phone is the brain, not a remote control.
 
 - **Own LLM chain:** Groq (fast) → Gemini (fallback) → OpenRouter (last, discovers

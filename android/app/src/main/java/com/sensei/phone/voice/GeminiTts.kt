@@ -41,6 +41,11 @@ class GeminiTts(private val apiKey: String) {
         withContext(Dispatchers.IO) { request(text, style, voice) }
 
     private fun request(text: String, style: String, voice: String): ByteArray? {
+        // Confirmations such as "Timer running" repeat word for word; the audio
+        // for one is as valid the next time as it was the first.
+        val cacheKey = voice + "\u0000" + style + "\u0000" + text
+        synchronized(CACHE) { CACHE[cacheKey]?.let { return it } }
+
         val body = JSONObject()
             .put(
                 "contents",
@@ -95,12 +100,18 @@ class GeminiTts(private val apiKey: String) {
                         ?.optJSONObject("inlineData")
                         ?.optString("data")
                     if (!data.isNullOrBlank()) {
-                        return Base64.decode(data, Base64.DEFAULT)
+                        val audio = Base64.decode(data, Base64.DEFAULT)
+                        synchronized(CACHE) { CACHE[cacheKey] = audio }
+                        return audio
                     }
                     lastError = "that request came back without audio"
                 }
             } catch (e: IOException) {
+                // This is the route, not the model's quota: trying the smaller
+                // model over the same broken route only doubles the wait before
+                // the phone's own voice can take over.
                 lastError = "no connection to the voice service"
+                return null
             } catch (e: Exception) {
                 lastError = e.message ?: "the voice service failed"
             }
@@ -219,11 +230,8 @@ class GeminiTts(private val apiKey: String) {
         ""
     }
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(40, TimeUnit.SECONDS)
-        .callTimeout(45, TimeUnit.SECONDS)
-        .build()
+    /** Shared by every reply: one pool, one TLS session, one route. */
+    private val http = HTTP
 
     private val current = AtomicReference<AudioTrack?>(null)
 
@@ -237,6 +245,24 @@ class GeminiTts(private val apiKey: String) {
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private const val CHUNK = 8_192
         private const val DEFAULT_RATE = 24_000
+
+        /**
+         * A voice answer that is slow is worse than a plain one: the phone has
+         * its own engine ready. Twelve seconds is long enough for a normal
+         * synthesis and short enough to fall back while the user is listening.
+         */
+        private val HTTP = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .build()
+
+        /** Recent confirmations, oldest evicted first. */
+        private val CACHE = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, ByteArray>?,
+            ): Boolean = size > 24 || values.sumOf { it.size } > 12 * 1024 * 1024
+        }
 
         /** Prebuilt voices worth shipping; Kore is the calm one she defaults to. */
         val VOICES = listOf(

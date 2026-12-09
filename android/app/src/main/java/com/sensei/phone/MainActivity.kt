@@ -39,8 +39,11 @@ import com.sensei.phone.brain.QuickActions
 import com.sensei.phone.brain.ToolRegistry
 import com.sensei.phone.databinding.ActivityMainBinding
 import com.sensei.phone.memory.MemoryStore
+import com.sensei.phone.control.Agenda
 import com.sensei.phone.control.CheckIn
+import com.sensei.phone.control.Info
 import com.sensei.phone.control.PhoneControls
+import com.sensei.phone.control.Scheduler
 import com.sensei.phone.control.Search
 import com.sensei.phone.sync.RelayClient
 import com.sensei.phone.sync.SyncClient
@@ -75,6 +78,11 @@ class MainActivity : AppCompatActivity() {
 
     /** Shared by the tools and the fast lane, so both dial the same way. */
     private val controls by lazy { PhoneControls(this) }
+
+    /** Shared too: a fast-lane timer and the set_timer tool are one scheduler. */
+    private val scheduler by lazy { Scheduler(this, memory) }
+    private val info by lazy { Info(this) }
+    private val agenda by lazy { Agenda(this) }
     private val syncClient = SyncClient()
     private val relay = RelayClient()
 
@@ -123,6 +131,9 @@ class MainActivity : AppCompatActivity() {
             memory,
             relay,
             controls = controls,
+            scheduler = scheduler,
+            info = info,
+            agenda = agenda,
             search = Search { prefs.getString(KEY_SEARCH_KEY, "").orEmpty().trim() },
         )
         voice = PhoneVoice(this)
@@ -285,8 +296,9 @@ class MainActivity : AppCompatActivity() {
         val cloudVoices = GeminiTts.VOICES
         val localVoices = voice.voices()
         val engineItem = "Speech engine… (now: ${voice.engineName()})"
+        val sttItem = "Recognition… (now: ${if (voice.usesOnDevice()) "on-device" else "network"})"
         val labels = cloudVoices.map { "$it · Gemini (needs data)" } +
-            listOf(engineItem) +
+            listOf(engineItem, sttItem) +
             localVoices.map { item ->
                 val quality = if (item.quality >= android.speech.tts.Voice.QUALITY_HIGH) " · high" else ""
                 val offline = if (item.isNetworkConnectionRequired) " · needs data" else ""
@@ -318,8 +330,12 @@ class MainActivity : AppCompatActivity() {
                         showEngineDialog()
                         return@setItems
                     }
+                    index == cloudVoices.size + 1 -> {
+                        showRecognitionDialog()
+                        return@setItems
+                    }
                     else -> {
-                        val chosen = localVoices[index - cloudVoices.size - 1]
+                        val chosen = localVoices[index - cloudVoices.size - 2]
                         prefs.edit()
                             .putString(PhoneVoice.KEY_ENGINE, PhoneVoice.ENGINE_ANDROID)
                             .putString(PhoneVoice.KEY_VOICE, chosen.name)
@@ -362,6 +378,42 @@ class MainActivity : AppCompatActivity() {
                 voice.setEngine(null)
                 appendLine("SENSEI", "Back to the phone's default speech engine.")
             }
+            .show()
+    }
+
+    /**
+     * On-device recognition is faster, but it is not installed everywhere and
+     * its accuracy varies. Keeping the network recogniser one tap away means a
+     * bad on-device model is a setting, not a dead end.
+     */
+    private fun showRecognitionDialog() {
+        val available = voice.onDeviceAvailable()
+        val labels = arrayOf(
+            if (available) "On-device (fastest)" else "On-device (not installed on this phone)",
+            "Network (Google)",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Speech recognition")
+            .setItems(labels) { _, index ->
+                if (index == 0 && !available) {
+                    voice.setSttLocal(false)
+                    appendLine(
+                        "SENSEI",
+                        "This phone has no on-device recogniser, so I'll use the network one.",
+                    )
+                    return@setItems
+                }
+                voice.setSttLocal(index == 0)
+                appendLine(
+                    "SENSEI",
+                    if (index == 0) {
+                        "I'll recognise your speech on the phone now."
+                    } else {
+                        "I'll use Google's speech recognition."
+                    },
+                )
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -581,10 +633,10 @@ class MainActivity : AppCompatActivity() {
                 setStatus("Speaking…")
                 if (stream != null) {
                     // A fast-lane call or a tool's own line was never streamed.
-                    if (!spoke) voice.speak(reply)
+                    if (!spoke) voice.speak(reply, local = active.lastTurnLocalVoice)
                     stream.finish()
                 } else {
-                    voice.speak(reply)
+                    voice.speak(reply, local = active.lastTurnLocalVoice)
                 }
                 armsFollowUp = followUp
             } catch (e: Exception) {
@@ -870,7 +922,11 @@ class MainActivity : AppCompatActivity() {
         return if (clients.isEmpty()) {
             null
         } else {
-            PhoneBrain(LlmChain(clients), registry, QuickActions(controls)) { backendMode }
+            PhoneBrain(
+                LlmChain(clients),
+                registry,
+                QuickActions(controls, scheduler, info, agenda) { name -> registry.openApp(name) },
+            ) { backendMode }
         }
     }
 

@@ -82,16 +82,35 @@ class LlmChain(providers: List<LlmClient>) : LlmClient {
      */
     private val coolingUntil = HashMap<Int, Long>()
 
+    /**
+     * EWMA of the time to the first spoken word, per provider. A provider that
+     * answers in 400 ms should not sit behind one that takes 1.5 s just because
+     * it happened to win the previous turn.
+     */
+    private val latencyMs = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+
     override val name: String
         get() = clients.getOrNull(preferred)?.name ?: "no provider"
 
-    /** Healthy providers first, from the last winner; spent ones only as a last resort. */
+    /**
+     * Healthy providers first, fastest first; spent ones only as a last resort.
+     *
+     * The previous winner breaks ties, which keeps a stable provider ahead until
+     * there is real evidence that another one starts speaking sooner.
+     */
     private fun order(): List<Int> {
-        val healthy = buildList {
-            if (preferred in clients.indices && !cooling(preferred)) add(preferred)
-            for (index in clients.indices) if (index != preferred && !cooling(index)) add(index)
-        }
+        val healthy = clients.indices
+            .filterNot { cooling(it) }
+            .sortedWith(
+                compareBy<Int> { latencyMs[it] ?: Long.MAX_VALUE }
+                    .thenBy { if (it == preferred) 0 else 1 },
+            )
         return healthy + clients.indices.filter { cooling(it) }
+    }
+
+    private fun noteLatency(index: Int, ms: Long) {
+        val current = latencyMs[index]
+        latencyMs[index] = if (current == null) ms else (current * 3 + ms) / 4
     }
 
     private fun cooling(index: Int): Boolean =
@@ -104,11 +123,30 @@ class LlmChain(providers: List<LlmClient>) : LlmClient {
     }
 
     private fun failed(index: Int, e: BrainException) {
-        if (spent(e.message)) coolingUntil[index] = System.currentTimeMillis() + COOLDOWN_MS
+        val text = e.message ?: return
+        when {
+            spent(text) -> coolingUntil[index] = System.currentTimeMillis() + COOLDOWN_MS
+            // A stall is different from a spent key: it clears on its own, and
+            // the provider shouldn't be asked first again for a few turns.
+            stalled(text) -> coolingUntil[index] = System.currentTimeMillis() + STALL_COOLDOWN_MS
+        }
+    }
+
+    private fun stalled(message: String): Boolean {
+        val text = message.lowercase()
+        return STALL_WORDS.any { text.contains(it) }
     }
 
     private companion object {
         const val COOLDOWN_MS = 3 * 60_000L
+        const val STALL_COOLDOWN_MS = 45_000L
+
+        /** A spoken turn should hand over to the next provider by now. */
+        const val TURN_BUDGET_MS = 10_000L
+
+        /** Briefings are written, not conversational; they can take a little longer. */
+        const val GENERATE_BUDGET_MS = 15_000L
+
         val SPENT_WORDS = listOf(
             "quota",
             "rate limit",
@@ -117,6 +155,15 @@ class LlmChain(providers: List<LlmClient>) : LlmClient {
             "limit reached",
             "refused",
             "billing",
+        )
+
+        val STALL_WORDS = listOf(
+            "too slow",
+            "timed out",
+            "timeout",
+            "no internet",
+            "couldn't reach",
+            "network problem",
         )
     }
 
@@ -130,7 +177,9 @@ class LlmChain(providers: List<LlmClient>) : LlmClient {
         }
 
         var lastProblem: BrainException? = null
+        val deadline = System.currentTimeMillis() + GENERATE_BUDGET_MS
         for (index in order()) {
+            if (System.currentTimeMillis() >= deadline) break
             val client = clients[index]
             try {
                 val reply = client.generate(system, contents, declarations)
@@ -164,18 +213,25 @@ class LlmChain(providers: List<LlmClient>) : LlmClient {
         // would restart the answer from the top with a different voice
         // halfway through, so the failure is passed on instead.
         var spoke = false
-        val relayText: suspend (String) -> Unit = { piece ->
-            if (piece.isNotEmpty()) {
-                spoke = true
-                onText(piece)
-            }
-        }
-
         var lastProblem: BrainException? = null
+        val deadline = System.currentTimeMillis() + TURN_BUDGET_MS
         for (index in order()) {
+            if (System.currentTimeMillis() >= deadline) break
             val client = clients[index]
+            val startedAt = System.nanoTime()
+            var firstWordAt = 0L
+            val relay: suspend (String) -> Unit = { piece ->
+                if (piece.isNotEmpty()) {
+                    if (firstWordAt == 0L) {
+                        firstWordAt = System.nanoTime()
+                        noteLatency(index, (firstWordAt - startedAt) / 1_000_000)
+                    }
+                    spoke = true
+                    onText(piece)
+                }
+            }
             try {
-                val reply = client.stream(system, contents, declarations, relayText)
+                val reply = client.stream(system, contents, declarations, relay)
                 preferred = index
                 coolingUntil.remove(index)
                 return reply

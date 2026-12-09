@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -58,6 +59,7 @@ class PhoneVoice(private val context: Context) {
     private var ttsReady = false
     private var recognizer: SpeechRecognizer? = null
     private var gemini: GeminiTts? = null
+    private var geminiKey = ""
 
     /** Chosen engine voice, by name; null means "pick the best one". */
     private var preferredVoice: String? = prefs.getString(KEY_VOICE, null)
@@ -143,7 +145,7 @@ class PhoneVoice(private val context: Context) {
         }
 
         if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(context).also {
+            recognizer = createRecognizer().also {
                 it.setRecognitionListener(listener)
             }
         }
@@ -153,6 +155,19 @@ class PhoneVoice(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            // The default waits a full second of silence after the last word,
+            // and a second more before deciding that might be the end. For a
+            // sentence-long command that is most of the wait before anything
+            // even leaves the phone. These are hints: a recogniser that ignores
+            // them still works, just at its own pace.
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                COMPLETE_SILENCE_MS,
+            )
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                POSSIBLY_COMPLETE_SILENCE_MS,
+            )
         }
 
         isListening = true
@@ -165,6 +180,35 @@ class PhoneVoice(private val context: Context) {
         isListening = false
         recognizer?.stopListening()
         onListeningChanged?.invoke(false)
+    }
+
+    /**
+     * On-device recognition removes the round trip to Google for the words
+     * themselves. It is not on every phone, and its accuracy varies, so this
+     * is a preference rather than a hard switch; [createRecognizer] quietly
+     * falls back to the network recogniser when it isn't installed.
+     */
+    fun onDeviceAvailable(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }
+                .getOrDefault(false)
+
+    fun usesOnDevice(): Boolean =
+        prefs.getBoolean(KEY_STT_LOCAL, true) && onDeviceAvailable()
+
+    fun setSttLocal(local: Boolean) {
+        prefs.edit().putBoolean(KEY_STT_LOCAL, local).apply()
+        recognizer?.destroy()
+        recognizer = null
+    }
+
+    private fun createRecognizer(): SpeechRecognizer {
+        if (usesOnDevice()) {
+            runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }
+                .getOrNull()
+                ?.let { return it }
+        }
+        return SpeechRecognizer.createSpeechRecognizer(context)
     }
 
     /**
@@ -221,9 +265,16 @@ class PhoneVoice(private val context: Context) {
         return score
     }
 
-    /** Fire and forget: used by a turn, where nothing waits on the audio. */
-    fun speak(text: String) {
-        start(text)
+    /**
+     * Fire and forget: used by a turn, where nothing waits on the audio.
+     *
+     * `local` is for answers the phone already knows — a timer starting, an app
+     * opening, a tool's own one-liner. Synthesising those in the cloud adds a
+     * network round trip to an action that has already happened, so the phone's
+     * own engine says them immediately instead.
+     */
+    fun speak(text: String, local: Boolean = false) {
+        start(text, local)
     }
 
     /**
@@ -245,8 +296,7 @@ class PhoneVoice(private val context: Context) {
         stopped.set(false)
         onSpeakingChanged?.invoke(true)
 
-        val client = GeminiTts(key)
-        gemini = client
+        val client = geminiClient(key)
         val style = prefs.getString(KEY_STYLE, GeminiTts.DEFAULT_STYLE).orEmpty()
             .ifBlank { GeminiTts.DEFAULT_STYLE }
         val voice = prefs.getString(KEY_GEMINI_VOICE, GeminiTts.DEFAULT_VOICE).orEmpty()
@@ -317,6 +367,19 @@ class PhoneVoice(private val context: Context) {
         start(text)?.join()
     }
 
+    /**
+     * One client per key for the life of the voice.
+     *
+     * Each GeminiTts used to build its own OkHttpClient — and therefore its own
+     * connection pool — for a single reply. Every turn paid a fresh TLS
+     * handshake to the voice service before the first syllable.
+     */
+    private fun geminiClient(key: String): GeminiTts =
+        gemini?.takeIf { geminiKey == key } ?: GeminiTts(key).also {
+            gemini = it
+            geminiKey = key
+        }
+
     fun stop() {
         stopped.set(true)
         tts?.stop()
@@ -327,7 +390,7 @@ class PhoneVoice(private val context: Context) {
         onSpeakingChanged?.invoke(false)
     }
 
-    private fun start(text: String): Job? {
+    private fun start(text: String, local: Boolean = false): Job? {
         val clean = SpeechPlan.clean(text)
         if (clean.isEmpty()) return null
         stop()
@@ -336,7 +399,7 @@ class PhoneVoice(private val context: Context) {
         speechDone = done
         val job = scope.launch {
             try {
-                deliver(clean, done)
+                deliver(clean, done, local)
             } finally {
                 if (!done.isCompleted) done.complete(Unit)
                 onSpeakingChanged?.invoke(false)
@@ -346,9 +409,13 @@ class PhoneVoice(private val context: Context) {
         return job
     }
 
-    private suspend fun deliver(text: String, done: CompletableDeferred<Unit>) {
+    private suspend fun deliver(
+        text: String,
+        done: CompletableDeferred<Unit>,
+        local: Boolean,
+    ) {
         onSpeakingChanged?.invoke(true)
-        if (speakWithGemini(text)) return
+        if (!local && speakWithGemini(text)) return
         speakWithAndroid(text, done)
     }
 
@@ -362,8 +429,7 @@ class PhoneVoice(private val context: Context) {
         val mode = prefs.getString(KEY_ENGINE, ENGINE_AUTO).orEmpty()
         if (key.isEmpty() || mode == ENGINE_ANDROID || !online()) return@coroutineScope false
 
-        val client = GeminiTts(key)
-        gemini = client
+        val client = geminiClient(key)
         val style = prefs.getString(KEY_STYLE, GeminiTts.DEFAULT_STYLE).orEmpty()
             .ifBlank { GeminiTts.DEFAULT_STYLE }
         val voice = prefs.getString(KEY_GEMINI_VOICE, GeminiTts.DEFAULT_VOICE).orEmpty()
@@ -516,11 +582,18 @@ class PhoneVoice(private val context: Context) {
         const val KEY_GEMINI_VOICE = "tts_gemini_voice"
         const val KEY_STYLE = "tts_style"
         const val KEY_ENGINE_PACKAGE = "tts_engine_package"
+        const val KEY_STT_LOCAL = "stt_on_device"
 
         const val ENGINE_AUTO = "auto"
         const val ENGINE_ANDROID = "android"
 
         private const val ENGINE_WAIT_MS = 6_000L
         private const val SPEECH_LINE_TIMEOUT_MS = 120_000L
+
+        /** Silence after the last word that ends the utterance. */
+        private const val COMPLETE_SILENCE_MS = 800L
+
+        /** Silence that lets the recogniser guess the utterance is ending. */
+        private const val POSSIBLY_COMPLETE_SILENCE_MS = 400L
     }
 }

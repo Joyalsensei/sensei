@@ -88,6 +88,7 @@ open class OpenAiCompatClient(
                     dead += model
                     lastProblem = attempt.message
                 }
+                is Attempt.Stalled -> throw BrainException(attempt.message)
                 is Attempt.Busy -> {
                     // Each Groq model has its own rate-limit bucket, so the
                     // right move is the next model, not sleeping mid-turn.
@@ -142,9 +143,8 @@ open class OpenAiCompatClient(
                 }
             }
         } catch (e: IOException) {
-            // Timeout or no network: this model isn't answering. Move on, and
-            // keep a sentence the user can act on for if every model fails.
-            Attempt.Busy(networkText(e))
+            // Timeout or no network: the route, not this model's quota.
+            Attempt.Stalled(networkText(e))
         }
     }
 
@@ -180,6 +180,7 @@ open class OpenAiCompatClient(
                     dead += model
                     lastProblem = attempt.message
                 }
+                is Attempt.Stalled -> throw BrainException(attempt.message)
                 is Attempt.Busy -> lastProblem = attempt.message
                 is Attempt.Fatal -> throw BrainException(attempt.message)
             }
@@ -306,7 +307,9 @@ open class OpenAiCompatClient(
         } catch (e: IOException) {
             // A stall after the first sentence is the end of the answer, not a
             // reason to start over with another model and repeat what she said.
-            if (emitted) Attempt.Ok(putTogether()) else Attempt.Busy(networkText(e))
+            // Before the first word it is the route, so the next provider is
+            // the right next step rather than the next model on this one.
+            if (emitted) Attempt.Ok(putTogether()) else Attempt.Stalled(networkText(e))
         }
     }
 
@@ -564,6 +567,9 @@ open class OpenAiCompatClient(
         /** Rate limit, overload or network: a working model that can't answer now. */
         data class Busy(val message: String) : Attempt
 
+        /** The route itself stalled; another model on it won't help. */
+        data class Stalled(val message: String) : Attempt
+
         /** The request or key itself is wrong; no other model will help. */
         data class Fatal(val message: String) : Attempt
     }
@@ -588,9 +594,9 @@ open class OpenAiCompatClient(
         private const val CALL_TIMEOUT_S = 22L
 
         /** Stop walking the chain once a turn has already taken this long. */
-        private const val TURN_BUDGET_MS = 20_000L
+        private const val TURN_BUDGET_MS = 10_000L
 
-        private const val STREAM_READ_TIMEOUT_S = 12L
-        private const val STREAM_CALL_TIMEOUT_S = 120L
+        private const val STREAM_READ_TIMEOUT_S = 6L
+        private const val STREAM_CALL_TIMEOUT_S = 60L
     }
 }
