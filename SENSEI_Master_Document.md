@@ -31,7 +31,7 @@ SENSEI is not a chatbot with a microphone. It is a personal AI that operates lik
 | LLM Brain | **Gemini** (Antigravity free tier) — gemini-3.6-flash + 5 fallback models + **Groq Llama 3.1 8B** cross-provider fallback | Primary LLM; `QuotaGuardLLM` auto-rotates through the Gemini chain on 429/404/504, parks dead/daily-quota models; falls back to Groq when all Gemini models are cooling (30 RPM free, same key as STT, zero hardware impact) |
 | TTS | **PocketTTS (local "jane")** — primary when `SENSEI_TTS_ENGINE=pocket`; otherwise **EdgeTTS** cloud voice | Warm, custom, human-like voice |
 | TTS ladder | **EdgeTTS → ElevenLabs → Kokoro → SAPI5 (pyttsx3)** | Auto-fallback so SENSEI never goes silent; ElevenLabs tier is optional (skipped when no valid key) |
-| MCP Server | **FastMCP (Python)** | Backend tool server, 63 tools; auto-starts in-process if not already running on port 8000 |
+| MCP Server | **FastMCP (Python)** | Backend tool server, 64 tools; auto-starts in-process if not already running on port 8000 |
 | Memory — storage | **SQLite** (stdlib `sqlite3`) | `Documents/sensei_notes/sensei_memory.db` — conversation log + durable facts (Phase 3 built) |
 | Memory — retrieval | **Keyword search** (no embeddings — deliberate, keeps RAM/CPU ~0 on this laptop) | `search_facts` + a small recent-facts digest injected into prompts |
 | Backend | **FastAPI** (already a transitive dep) | Dashboard backend + the token-guarded phone surface — built |
@@ -82,7 +82,7 @@ RESPONSE PROCESSOR
     │                    │
     ▼                    ▼
 TTS VOICE LADDER      TOOL EXECUTION (FastMCP via MCPToolset)
-  PocketTTS "jane"      63 tools across the tool modules:
+  PocketTTS "jane"      64 tools across the tool modules:
   or EdgeTTS            - 🌐 Location & Time
     │  └→ ElevenLabs    - 🌍 Browser & Web
     │  └→ Kokoro        - 🌤 Weather & Finance
@@ -127,7 +127,7 @@ PARALLEL — THE PHONE (Phase 7, built)
   Android TTS / Gemini voices → speaker
 
   Laptop reachable? (a successful memory sync is the proof)
-    yes → /phone/tools returns all 63 laptop tools; 12 ride in every prompt,
+    yes → /phone/tools returns all 64 laptop tools; 12 ride in every prompt,
           pc_find_tools discovers the rest on demand
     no  → the phone stays on its own and says so instead of pretending
 ```
@@ -167,7 +167,7 @@ the dashboard bind `0.0.0.0` instead of localhost.
 
 ### Phase 2 — SENSEI Does Things (Tools) ✅
 
-**63 tools** in `src/sensei/tools/`, exposed via MCPToolset. The tiers:
+**64 tools** in `src/sensei/tools/`, exposed via MCPToolset. The tiers:
 
 #### 🌐 Location & Time
 - `detect_my_location` — geolocate via IP (with `SENSEI_DEFAULT_LOCATION` override)
@@ -224,7 +224,7 @@ the dashboard bind `0.0.0.0` instead of localhost.
 - Google Calendar read/create (`tools/calendar.py`, `calendar_client.py` OAuth)
 - `SKILL.md` procedures, loaded on demand (`skills.py`)
 - Cron / interval / once tasks (`scheduler.py`)
-- Store / search / list memory, compaction (`tools/memory.py`, `memory_store.py`)
+- Store / search / list / forget memory, compaction (`tools/memory.py`, `memory_store.py`)
 - Market summaries, GitHub activity, world/health data (`tools/breadth.py`)
 
 **Done:** "what's happening in the world" → SENSEI fetches news AND opens tabs, checks weather, stock prices, and more.
@@ -269,7 +269,7 @@ A native Android app (`android/`) where the phone is the brain, not a remote con
   web search, directions, device status, morning briefing, recipe listing/running,
   unlock-question toggle.
 - **The whole laptop, when it's there:** the laptop publishes its catalogue on
-  `/phone/tools`; the phone registers all 63 as `pc_*` (the prefix keeps the
+  `/phone/tools`; the phone registers all 64 as `pc_*` (the prefix keeps the
   phone's `search_web` from being shadowed by the laptop's browser version) and
   calls them through `/phone/tool`. Twelve common tools ride in every prompt and
   `pc_find_tools` finds the rest by description — 20.6 KB → 2.5 KB per turn.

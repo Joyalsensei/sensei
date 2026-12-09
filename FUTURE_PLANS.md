@@ -22,6 +22,16 @@ decision logic (`LlmChain` ordering, budgets, stall classification, the
 offered-tools filter) has no tests — unlike the parser sitting next to it, which
 has 15.
 
+### If the phone can't be installed
+
+It is blocked for now, so it stops being a gate. The rule for everything below:
+**no item may depend on a device pass to be considered done.** Logic that decides
+anything (parsers, routing, budgets, caps, merge rules) gets extracted into pure
+objects and tested on the JVM; anything the phone consumes over HTTP is built and
+tested on the laptop with `TestClient` and fakes. What remains is a short list of
+"tap once when a phone is available" items, kept here rather than at the front of
+every feature.
+
 ### Next — this week: proof, then measurement
 
 | # | Item | Why it matters | Size | Who |
@@ -37,7 +47,7 @@ has 15.
 |---|---|---|---|---|
 | 5 | **She asks when you get home** — a geofenced trigger feeding the existing `TriggeredQuestions` caps (4 h gap, twice a day, quiet hours, silent after two ignored) | The last open item in the "she initiates" story, and the caps and dedupe already exist: this is one receiver plus a location permission | 1 day | me |
 | 6 | **Handoff** — "pick this up on the laptop": the phone posts the last few turns and the pending intent, the laptop continues aloud | The thing that makes two machines feel like *one* assistant instead of two assistants sharing a memory. Builds on `/phone/turn` and the relay | 2 days | me |
-| 7 | **Memory v2, still no vectors** — merge near-duplicate facts, let the HUD show "what I know about you" with edit and forget, and settle the both-machines-wrote case by trust level then recency | Recall is decent; *correctness* is the weak spot, and the reviewer of a fact should be the user, not the extractor | 2 days | me |
+| 7 | **Memory v2, still no vectors** — dedupe, corrections and single-fact forgetting are **done (2026-12-09)**; what's left is the HUD side: "what I know about you" with edit and forget, and showing which machine wrote a fact | Recall is decent; *correctness* is the weak spot, and the reviewer of a fact should be the user, not the extractor | 1 day | me |
 | 8 | **One briefing on both machines** — "brief me" composes calendar, weather, reminders and headlines; the phone now runs tool calls concurrently, so the reads overlap | There are two briefings today (phone `morning_briefing`, laptop tools). One answer is the whole point of a single assistant | 1 day | me |
 | 9 | **Reminders that follow you** — a reminder set on the phone appears in the laptop HUD and vice versa | "Which device did I set it on" is the most common way the two-machine story breaks | 1 day | me |
 

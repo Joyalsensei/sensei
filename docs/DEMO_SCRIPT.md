@@ -163,7 +163,7 @@ which step it couldn't find instead of tapping something nearby."
 
 Cut back to the orb. Say:
 
-> "63 tools on the laptop, 26 on the phone, one memory between them, and no paid
+> "64 tools on the laptop, 30 on the phone, one memory between them, and no paid
 > tier required. The code, the architecture diagrams and an honest status file
 > are all in the repo."
 

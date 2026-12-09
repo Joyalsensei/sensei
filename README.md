@@ -3,7 +3,7 @@
 **A voice-activated personal AI assistant** — inspired by J.A.R.V.I.S. and FRIDAY from Iron Man.
 
 SENSEI runs on your own machine: speak naturally and it listens, thinks, and
-answers in a warm, human-like voice. It can answer questions, run 63 tools, open
+answers in a warm, human-like voice. It can answer questions, run 64 tools, open
 browser tabs, set reminders, remember what you told it weeks ago — and it runs a
 second life on your phone, which uses the same memory and can drive the laptop's
 tools when the laptop is awake.
@@ -14,7 +14,7 @@ tools when the laptop is awake.
 
 - **🎤 Real-time voice conversation** — mic in, voice out, sub-second latency
 - **🧠 LLM-powered reasoning** — Gemini (gemini-3.6-flash) with automatic fallback rotation across a 6-model chain + **Groq Llama** as a cross-provider fallback when Gemini quota runs out; reasons silently before answering (native thinking, never spoken), and the HUD can stream that reasoning live via an opt-in "Show reasoning" panel
-- **🔧 Tool calling** — SENSEI can run 63 tools (weather, news, stocks & market summaries, GitHub, Google Calendar, browser tabs, system control, reminders, scheduling, skills, memory, session control, and more)
+- **🔧 Tool calling** — SENSEI can run 64 tools (weather, news, stocks & market summaries, GitHub, Google Calendar, browser tabs, system control, reminders, scheduling, skills, memory, session control, and more)
 - **🗣️ Never silent TTS** — a 4-tier voice ladder (EdgeTTS → ElevenLabs → Kokoro → SAPI5) falls back automatically; optionally driven by a local neural voice, **jane**, via PocketTTS
 - **👂 Deaf-proof STT** — Groq Whisper rotates between whisper-large-v3 and whisper-large-v3-turbo when one hits its rate limit
 - **🎯 Interruption support** — speak while SENSEI is talking to cut in
@@ -120,7 +120,7 @@ speaks on the phone, and borrows the laptop's tools when the laptop is there.
 |---|---|
 | **Brain** | Groq → Gemini → OpenRouter, in that order. Every key field takes comma-separated keys, so free tiers stack; a spent key sits out three minutes instead of being retried every turn. OpenRouter discovers which models are free and tool-capable at runtime, so there is no model list to keep current. |
 | **Phone tools** | 30: memory, notes, timers, alarms, reminders, calendar, volume, media, flashlight, app launch, contacts/dial, settings, weather, web search, directions, device status, morning briefing, recipe listing/running, unlock-question toggle. |
-| **Laptop tools** | All 63, relayed as `pc_*`. Twelve common ones ride in every prompt; `pc_find_tools` finds the rest by what you want to do (this cut the per-turn prompt from 20.6 KB to 2.5 KB). |
+| **Laptop tools** | All 64, relayed as `pc_*`. Twelve common ones ride in every prompt; `pc_find_tools` finds the rest by what you want to do (this cut the per-turn prompt from 20.6 KB to 2.5 KB). |
 | **Memory** | One store, two machines. Phone writes push to the laptop's facts and the laptop's facts pull down, throttled to once a minute, with an outbox so nothing is lost while the laptop sleeps. |
 | **Speech** | Android STT/TTS by default; Gemini voices available with a Gemini key; any installed speech engine (Kokoro, Piper, sherpa-onnx) can be picked as the engine. |
 | **She asks first** | A daily check-in built from a fact you gave her, plus unlock questions: after a 4 h gap, twice a day at most, quiet 9 pm–8 am, silent after two ignored. A meeting that just ended outranks the fact. Say "stop asking me things when I unlock" to turn it off. |
@@ -174,7 +174,7 @@ Mic → LiveKit (WebRTC) → Silero VAD → Groq Whisper STT → LLM chain → T
                           ┌──────────────────────────────────────────────────────────────┘
                           │
                     FastMCP Server
-                 (63 tools, in-process)
+                 (64 tools, in-process)
 
 PHONE (over the tailnet, optional)
   Android STT → LLM chain (Groq → Gemini → OpenRouter) → Android/Gemini TTS
@@ -242,7 +242,7 @@ sensei/
 |-------|--------|
 | **0 — Environment Setup** | ✅ Complete |
 | **1 — Voice Loop Alive** | ✅ Complete |
-| **2 — Tools & Actions** | ✅ Complete (63 tools) |
+| **2 — Tools & Actions** | ✅ Complete (64 tools) |
 | **3 — Memory & Context** | ✅ Built (v1) — SQLite conversation log + durable facts, keyword recall; vector search deliberately skipped |
 | **4 — Agentic Reasoning** | ✅ Complete (interruptions, tool chaining, proactive agent, quota guards, silent-reasoning scratchpad) |
 | **5 — Breadth** | 🚧 Partial — markets/GitHub/calendar breadth shipped (`tools/breadth.py`, `calendar_client.py`); personality tuning still to do |

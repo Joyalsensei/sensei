@@ -1,4 +1,4 @@
-"""Memory tools — store, search, list, and clear SENSEI's long-term memory.
+"""Memory tools — store, search, list, forget one, and clear long-term memory.
 
 All memory lives locally in ``Documents/sensei_notes/sensei_memory.db`` —
 nothing leaves the machine. Tools use local imports (``from sensei.memory_store
@@ -80,6 +80,44 @@ def register(mcp):
             return "\n".join(parts)
         except Exception as exc:
             return f"Could not list memories: {exc}"
+
+    @mcp.tool()
+    def forget_memory(text: str) -> str:
+        """Forget ONE thing SENSEI remembers — not the whole memory.
+
+        Parameters:
+            text: The fact to forget, in the user's words ('the pasta thing',
+                'my old office address'). Matching is loose: exact wording
+                wins, then a phrase inside the fact, then shared words.
+
+        Use this when the user says to forget, drop or stop remembering
+        something specific. If more than one memory matches equally well,
+        this refuses and lists them — ask which one, then call it again with
+        that wording. Never call clear_memory for a single fact.
+        """
+        try:
+            from sensei.memory_store import delete_fact, match_facts
+            hits = match_facts(text, limit=3)
+            if not hits:
+                return f"I don't have anything stored that matches '{text}'."
+            best = hits[0]
+            if len(hits) > 1 and hits[1].get("score") == best.get("score"):
+                options = "; ".join(f"'{h['text']}'" for h in hits)
+                return (
+                    "That could be more than one memory: "
+                    f"{options}. Ask which one, then forget it by that wording."
+                )
+            removed = delete_fact(int(best["id"]))
+            if removed is None:
+                return f"'{best['text']}' was already gone."
+            try:
+                from sensei import hud_state
+                hud_state.publish_event("memory_forget", {"text": removed["text"]})
+            except Exception:
+                pass  # HUD optional — never break the tool call
+            return f"Forgotten: '{removed['text']}'"
+        except Exception as exc:
+            return f"Could not forget that: {exc}"
 
     @mcp.tool()
     def clear_memory(confirm: bool) -> str:

@@ -13,7 +13,7 @@ flowchart LR
         VAD[Silero VAD] --> STT["Groq Whisper<br/>FallbackSTT"]
         STT --> LLM["QuotaGuardLLM<br/>Gemini → Groq → local"]
         LLM --> TTS["Voice ladder<br/>jane / Edge → ElevenLabs → Kokoro → SAPI5"]
-        LLM --> MCP["FastMCP<br/>63 tools"]
+        LLM --> MCP["FastMCP<br/>64 tools"]
         LLM --> MEM[("SQLite<br/>conversation + facts")]
         STANDBY["standby.py<br/>modes + Caps Lock"] --> AGENT["voice_agent"]
         HUD["HUD / control room :8090"] -->|WebSocket| MEM

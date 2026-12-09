@@ -11,7 +11,7 @@ Where this file and the code disagree, the code wins.
 | Area | State | Confidence |
 |---|---|---|
 | Laptop voice loop (STT → LLM → TTS) | Working, in daily use | High — you use it |
-| 63 laptop tools | Working | High |
+| 64 laptop tools | Working | High |
 | Quota survival (Gemini rotation, Groq STT rotation) | Working | High — fixes came from live 429 logs |
 | Memory (SQLite facts + extraction) | Working (v1, keyword recall) | Medium |
 | HUD / control room at :8090 | Working | High |
@@ -33,6 +33,22 @@ the Android side still has no test suite.
 ---
 
 ## Done
+
+### 2026-12-09 — forgetting one fact, and a plan that doesn't wait for the phone
+
+- **`forget_memory`** — the other half of memory correctness. Storing already
+  deduped and let corrections win, but a single wrong fact could only be
+  removed by wiping everything. Matching is loose (exact wording wins, then a
+  phrase inside the fact, then shared words) and a tie between two equally good
+  memories is refused with both listed, because deleting the wrong one silently
+  is worse than asking. `match_facts` and `delete_fact` live in
+  `memory_store.py` so the rule is testable without the MCP layer; 10 tests in
+  `tests/test_memory_forget.py` cover the winner cases, the refusal, stopword
+  queries, untrusted facts and a double delete. It reaches the phone for free
+  as `pc_forget_memory` through the relay catalogue (64 tools now).
+- **Plan** — `FUTURE_PLANS.md` section 0 (2026-12-09) now orders the work. The
+  device is not a gate: anything whose logic is pure gets tested here or in CI,
+  and the laptop-side features that the phone consumes over HTTP move first.
 
 ### 2026-11-18 — the six-item round
 
@@ -79,7 +95,7 @@ the Android side still has no test suite.
   RAM-gated local faster-whisper tier; a phrase cache so repeats skip the API.
 - **TTS ladder** — PocketTTS "jane" (local) → EdgeTTS → ElevenLabs → Kokoro →
   SAPI5, with anti-stutter chunk streaming.
-- **63 tools** across web/browser, weather, finance, calendar, desktop control,
+- **64 tools** across web/browser, weather, finance, calendar, desktop control,
   system, media, productivity, reminders, scheduler, skills, memory, sessions,
   breadth (markets/GitHub), and utility tiers.
 - **Memory** — SQLite conversation log + durable facts, background fact
@@ -132,7 +148,7 @@ Ordered by what's worth doing next, not by what's easiest.
 
 | # | Item | Why it matters | Size | Who |
 |---|---|---|---|---|
-| 1 | **Install 0.32.0 and run the new features once** | Typing and `pc_*` are confirmed, but unlock questions, recipes and the accessibility grant have never run on hardware. One pass converts "should work" into "works" | 10 min | you |
+| 1 | **Install 0.32.0 and run the new features once** | Typing and `pc_*` are confirmed, but unlock questions, recipes and the accessibility grant have never run on hardware. One pass converts "should work" into "works". **Blocked 2026-12-09 — no install path right now**, so it is parked, not gating: pure logic gets tested, and laptop-side features come first | 10 min | you |
 | 2 | **Restart the laptop's `console`/`standby`** | A dashboard from a previous session answers `/phone/tools` with 404, so the relay looks broken while the code is fine | 1 command | you |
 | 3 | **Grant accessibility (Settings → Accessibility → SENSEI)** | Without it `run_recipe` honestly refuses; with it, recipes are live | 1 min | you |
 | 4 | **Record the demo video** | The shot list is written (`docs/DEMO_SCRIPT.md`); the recording needs your screen, voice and phone | ~1 h | you |
@@ -218,7 +234,7 @@ curl -s http://127.0.0.1:8090/api/state | head -c 300
 # Phone surface is live and the token matches (x-sensei-token required)
 curl -s -H "x-sensei-token: $SENSEI_PHONE_TOKEN" http://127.0.0.1:8090/phone/health
 
-# The relay's catalogue — should report 63 tools, not 404
+# The relay's catalogue — should report 64 tools, not 404
 curl -s -H "x-sensei-token: $SENSEI_PHONE_TOKEN" http://127.0.0.1:8090/phone/tools | head -c 200
 
 # Pairing: print a code, redeem it within 5 minutes

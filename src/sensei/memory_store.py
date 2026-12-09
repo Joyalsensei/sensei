@@ -355,6 +355,73 @@ def count_facts() -> int:
             conn.close()
 
 
+def match_facts(query: str, limit: int = 3) -> list[dict[str, Any]]:
+    """Facts that plausibly mean ``query``, best first — for forgetting one.
+
+    Looser than :func:`search_facts` on purpose: a user says "forget the pasta
+    thing", not the exact wording they gave weeks ago. Exact text scores 100, a
+    substring 60, and each shared content word 10, so an exact match always
+    outranks a fuzzy one and a two-word overlap outranks a one-word one.
+    Scores are returned so the caller can tell a clear winner from a tie —
+    deleting the wrong memory is worse than asking which one was meant.
+    """
+    text = (query or "").strip().lower()
+    if not text:
+        return []
+    q_tokens = _tokens(text)
+    with _lock:
+        conn = _connect()
+        try:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id, text, category, created_at, last_used_at, "
+                "times_used, trust FROM facts"
+            ).fetchall()
+        finally:
+            conn.close()
+
+    scored: list[tuple[int, str, sqlite3.Row]] = []
+    for r in rows:
+        lowered = r["text"].lower()
+        if lowered == text:
+            score = 100
+        elif text in lowered:
+            score = 60
+        else:
+            score = len(q_tokens & _tokens(r["text"])) * 10
+        if score > 0:
+            scored.append((score, r["created_at"], r))
+    # Highest score first; on a tie the newer fact wins.
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [{**_fact_row(r), "score": score} for score, _, r in scored[:limit]]
+
+
+def delete_fact(fact_id: int) -> dict[str, Any] | None:
+    """Delete exactly one fact by id. Returns the removed fact, or ``None``.
+
+    Deletion by id rather than by text keeps the operation honest: the caller
+    shows the user the fact it matched *before* it disappears.
+    """
+    with _lock:
+        conn = _connect()
+        try:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT id, text, category, created_at, last_used_at, "
+                "times_used, trust FROM facts WHERE id = ?",
+                (fact_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute("DELETE FROM facts WHERE id = ?", (fact_id,))
+            conn.commit()
+            removed = _fact_row(row)
+        finally:
+            conn.close()
+    logger.info("Fact forgotten (id=%s): %r", fact_id, removed["text"])
+    return removed
+
+
 def clear_memory() -> dict[str, int]:
     """Delete everything (conversation log + facts). Returns counts removed."""
     with _lock:
