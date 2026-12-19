@@ -551,14 +551,18 @@ class ToolRegistry(
         }
     }
 
+    /** Every phone-side tool that is valid in this mode, offered or not. */
+    private fun modeTools(backend: Backend): List<Tool> = tools.filter { tool ->
+        when (tool.scope) {
+            ToolScope.BOTH -> true
+            ToolScope.PHONE -> backend == Backend.PHONE
+            ToolScope.PC -> backend == Backend.PC
+        }
+    }
+
     fun toolsFor(backend: Backend): List<Tool> {
-        val local = tools.filter { tool ->
-            when (tool.scope) {
-                ToolScope.BOTH -> true
-                ToolScope.PHONE -> backend == Backend.PHONE
-                ToolScope.PC -> backend == Backend.PC
-            }
-        }.filter { tool -> tool.name in PHONE_OFFERED || tool.name in phoneActive }
+        val local = modeTools(backend)
+            .filter { tool -> tool.name in PHONE_OFFERED || tool.name in phoneActive }
 
         val offered = local + phoneFinder
         if (backend != Backend.PC || laptopCatalogue.isEmpty()) return offered
@@ -625,8 +629,40 @@ class ToolRegistry(
         }
     }
 
-    fun find(name: String, backend: Backend): Tool? =
-        toolsFor(backend).firstOrNull { it.name == name }
+    /**
+     * Look up a tool the model called by name.
+     *
+     * This searches every tool valid for the mode, not just the ones offered in
+     * the prompt. The lazy tool list keeps most schemas out of the request, but
+     * the model still names them from the prompt's hints — and refusing a real
+     * tool with "not available in this mode" made it call the same name again
+     * every round until the turn ended in "I kept going in circles".
+     */
+    fun find(name: String, backend: Backend): Tool? {
+        if (name == phoneFinder.name) return phoneFinder
+        if (backend == Backend.PC && name == finder.name) return finder
+        modeTools(backend).firstOrNull { it.name == name }?.let { return it }
+        if (backend == Backend.PC) {
+            laptopOffered.firstOrNull { it.name == name }?.let { return it }
+            if (laptopCatalogue.isNotEmpty() && name.startsWith(LAPTOP_PREFIX)) {
+                return laptopFromCatalogue(name)
+            }
+        }
+        return null
+    }
+
+    /** A laptop tool built on demand, so a name the model remembered still runs. */
+    private fun laptopFromCatalogue(prefixed: String): Tool? {
+        val relay = this.relay ?: return null
+        val raw = prefixed.removePrefix(LAPTOP_PREFIX)
+        val item = laptopCatalogue.firstOrNull { it.name == raw } ?: return null
+        return Tool(
+            name = prefixed,
+            description = "Runs on the Windows laptop: " + item.description.take(MAX_LAPTOP_DESCRIPTION),
+            scope = ToolScope.PC,
+            parameters = item.parameters,
+        ) { args -> laptop(relay, item.name, args) }
+    }
 
     /** The `functionDeclarations` array for the Gemini request. */
     fun declarationsFor(backend: Backend): JSONArray {

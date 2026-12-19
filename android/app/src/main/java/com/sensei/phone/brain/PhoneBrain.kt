@@ -59,6 +59,10 @@ class PhoneBrain(
         }
         history += userMessage(userText)
         trimHistory()
+        // Where the turn started. A turn that never gets an answer must not
+        // leave its half-finished tool rounds in history, or the next message
+        // inherits the same loop.
+        val turnStart = history.size
 
         repeat(MAX_ROUNDS) {
             // Sentences leave this round as soon as they are complete, so the
@@ -126,6 +130,8 @@ class PhoneBrain(
             trimHistory()
         }
 
+        // Drop this turn's tool rounds; keep the user's question for context.
+        while (history.size > turnStart) history.removeAt(history.size - 1)
         return "I kept going in circles on that one. Mind rephrasing?"
     }
 
